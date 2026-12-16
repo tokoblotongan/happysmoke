@@ -5,6 +5,7 @@ const FACE_INTERVAL_MS = 1500;
 const MOUTH_CACHE_MS = 4000;
 const TIMING_WINDOW = 30;
 const CIG_SMOOTH_RATE = 18;
+const DEG55 = (55 * Math.PI) / 180;
 
 export type TrackingMode = 'NORMAL' | 'EMBUS';
 export type MouthSource = 'langsung' | 'tersimpan';
@@ -12,6 +13,7 @@ export type MouthSource = 'langsung' | 'tersimpan';
 export interface HandPoint {
   x: number;
   y: number;
+  z?: number;
 }
 export type HandLandmarks = HandPoint[];
 
@@ -20,9 +22,10 @@ export interface FaceInfo {
 }
 
 export interface CigarettePose {
-  anchor: HandPoint;
+  filterTip: HandPoint;
   angle: number;
-  palm: number;
+  length: number;
+  thickness: number;
 }
 
 export interface TrackingState {
@@ -56,21 +59,23 @@ export interface UseTrackingOptions {
   faceEnabled: boolean;
   threshold: number;
   requireRingPinky: boolean;
-  flipDirection: boolean;
   showHandPoints: boolean;
+  fingerOcclude: boolean;
   onDraw: (ctx: CanvasRenderingContext2D, state: DrawState) => void;
 }
 
 export interface DrawState {
   hand: HandLandmarks | null;
   face: FaceInfo | null;
+  video: HTMLVideoElement | null;
+  palm: number | null;
   pinch: boolean;
   cigarette: CigarettePose | null;
   hideCigarette: boolean;
   threshold: number;
   requireRingPinky: boolean;
-  flipDirection: boolean;
   showHandPoints: boolean;
+  fingerOcclude: boolean;
 }
 
 function dist(a: HandPoint, b: HandPoint): number {
@@ -87,6 +92,15 @@ function avg(pts: HandPoint[]): HandPoint {
   return { x: x / pts.length, y: y / pts.length };
 }
 
+function rotateVec(v: HandPoint, rad: number): HandPoint {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  return {
+    x: v.x * c - v.y * s,
+    y: v.x * s + v.y * c,
+  };
+}
+
 function pushSample(samples: number[], value: number): number {
   samples.push(value);
   if (samples.length > TIMING_WINDOW) {
@@ -99,12 +113,12 @@ function pushSample(samples: number[], value: number): number {
   return sum / samples.length;
 }
 
-/** Rata-rata titik 6,7,10,11 = jangkar rokok */
+/** J = rata-rata titik 7 dan 11 (dekat ujung jari) */
 export function cigaretteAnchor(lm: HandLandmarks): HandPoint {
-  return avg([lm[6], lm[7], lm[10], lm[11]]);
+  return avg([lm[7], lm[11]]);
 }
 
-/** Arah jari: dari rata-rata 5,9 ke rata-rata 8,12 */
+/** u = arah dari rata-rata 5,9 ke rata-rata 8,12 */
 export function fingerDirection(lm: HandLandmarks): HandPoint {
   const a = avg([lm[5], lm[9]]);
   const b = avg([lm[8], lm[12]]);
@@ -114,20 +128,101 @@ export function fingerDirection(lm: HandLandmarks): HandPoint {
   return { x: dx / len, y: dy / len };
 }
 
-/**
- * Arah rokok TEGAK LURUS terhadap arah jari.
- * Mengembalikan vektor satuan.
- */
-export function cigaretteDirection(lm: HandLandmarks, flip: boolean): HandPoint {
-  const f = fingerDirection(lm);
-  // tegak lurus: (-fy, fx)
-  let dx = -f.y;
-  let dy = f.x;
-  if (flip) {
-    dx = -dx;
-    dy = -dy;
+interface ComputedCigarette {
+  pose: CigarettePose;
+  v: HandPoint;
+  updateLastV: boolean;
+}
+
+function computeCigaretteTarget(
+  lm: HandLandmarks,
+  P: number,
+  mouth: HandPoint | null,
+  lastValidV: HandPoint | null
+): ComputedCigarette {
+  const L = 1.0 * P;
+  const thickness = 0.095 * P;
+  const J = cigaretteAnchor(lm);
+  const u = fingerDirection(lm);
+
+  const cPlus = rotateVec(u, DEG55);
+  const cMinus = rotateVec(u, -DEG55);
+  const upwardCand = cPlus.y < cMinus.y ? cPlus : cMinus;
+
+  if (!mouth) {
+    const v = upwardCand;
+    const filterTip = {
+      x: J.x + v.x * 0.22 * L,
+      y: J.y + v.y * 0.22 * L,
+    };
+    return {
+      pose: {
+        filterTip,
+        angle: Math.atan2(-v.y, -v.x),
+        length: L,
+        thickness,
+      },
+      v,
+      updateLastV: true,
+    };
   }
-  return { x: dx, y: dy };
+
+  const dxJM = mouth.x - J.x;
+  const dyJM = mouth.y - J.y;
+  const distMJ = Math.hypot(dxJM, dyJM);
+
+  if (distMJ < 0.25 * P) {
+    const v = lastValidV ?? upwardCand;
+    const visL = 0.6 * L;
+    const filterTip = {
+      x: J.x + v.x * 0.22 * visL,
+      y: J.y + v.y * 0.22 * visL,
+    };
+    return {
+      pose: {
+        filterTip,
+        angle: Math.atan2(-v.y, -v.x),
+        length: visL,
+        thickness,
+      },
+      v,
+      updateLastV: false,
+    };
+  }
+
+  const dirJM: HandPoint = { x: dxJM / distMJ, y: dyJM / distMJ };
+  const dotPlus = cPlus.x * dirJM.x + cPlus.y * dirJM.y;
+  const dotMinus = cMinus.x * dirJM.x + cMinus.y * dirJM.y;
+  const vCand = dotPlus >= dotMinus ? cPlus : cMinus;
+
+  const d = P > 0 ? distMJ / P : 1.2;
+  const w = Math.max(0, Math.min(1, (1.2 - d) / (1.2 - 0.5)));
+
+  const bx = vCand.x * (1 - w) + dirJM.x * w;
+  const by = vCand.y * (1 - w) + dirJM.y * w;
+  const bLen = Math.hypot(bx, by);
+  const v: HandPoint = bLen > 1e-6 ? { x: bx / bLen, y: by / bLen } : dirJM;
+
+  let filterTip: HandPoint;
+  if (w > 0.8 && distMJ >= 0.1 * L && distMJ <= 0.45 * L) {
+    filterTip = { x: mouth.x, y: mouth.y };
+  } else {
+    filterTip = {
+      x: J.x + v.x * 0.22 * L,
+      y: J.y + v.y * 0.22 * L,
+    };
+  }
+
+  return {
+    pose: {
+      filterTip,
+      angle: Math.atan2(-v.y, -v.x),
+      length: L,
+      thickness,
+    },
+    v,
+    updateLastV: true,
+  };
 }
 
 export function useTracking(opts: UseTrackingOptions) {
@@ -138,8 +233,8 @@ export function useTracking(opts: UseTrackingOptions) {
     faceEnabled,
     threshold,
     requireRingPinky,
-    flipDirection,
     showHandPoints,
+    fingerOcclude,
     onDraw,
   } = opts;
 
@@ -183,7 +278,9 @@ export function useTracking(opts: UseTrackingOptions) {
 
   const pinchFramesRef = useRef(0);
   const pinchActiveRef = useRef(false);
-  const targetCigRef = useRef<CigarettePose | null>(null);
+  const targetPRef = useRef<number | null>(null);
+  const smoothedPRef = useRef<number | null>(null);
+  const lastValidVRef = useRef<HandPoint | null>(null);
   const smoothedCigRef = useRef<CigarettePose | null>(null);
 
   const lastDebugUpdateRef = useRef(0);
@@ -193,8 +290,8 @@ export function useTracking(opts: UseTrackingOptions) {
   const faceToggleRef = useRef(faceEnabled);
   const thresholdRef = useRef(threshold);
   const requireRingPinkyRef = useRef(requireRingPinky);
-  const flipDirectionRef = useRef(flipDirection);
   const showHandPointsRef = useRef(showHandPoints);
+  const fingerOccludeRef = useRef(fingerOcclude);
 
   const lastMouthRef = useRef<{ pos: HandPoint; time: number } | null>(null);
   const handSamplesRef = useRef<number[]>([]);
@@ -240,7 +337,9 @@ export function useTracking(opts: UseTrackingOptions) {
     frameDataRef.current.anchorMouthDist = null;
     pinchActiveRef.current = false;
     pinchFramesRef.current = 0;
-    targetCigRef.current = null;
+    targetPRef.current = null;
+    smoothedPRef.current = null;
+    lastValidVRef.current = null;
     smoothedCigRef.current = null;
   }, []);
 
@@ -289,12 +388,12 @@ export function useTracking(opts: UseTrackingOptions) {
   }, [requireRingPinky]);
 
   useEffect(() => {
-    flipDirectionRef.current = flipDirection;
-  }, [flipDirection]);
-
-  useEffect(() => {
     showHandPointsRef.current = showHandPoints;
   }, [showHandPoints]);
+
+  useEffect(() => {
+    fingerOccludeRef.current = fingerOcclude;
+  }, [fingerOcclude]);
 
   const stopCamera = useCallback(() => {
     runningRef.current = false;
@@ -344,7 +443,6 @@ export function useTracking(opts: UseTrackingOptions) {
         const handLm = msg.landmarks;
         const curThreshold = thresholdRef.current;
         const curRequireRingPinky = requireRingPinkyRef.current;
-        const curFlipDirection = flipDirectionRef.current;
         const useFace = faceToggleRef.current;
 
         if (handLm) {
@@ -352,6 +450,12 @@ export function useTracking(opts: UseTrackingOptions) {
 
           // === DETEKSI JEPIT ===
           const palm = dist(handLm[0], handLm[9]);
+          targetPRef.current = palm;
+          if (smoothedPRef.current === null) {
+            smoothedPRef.current = palm;
+          }
+          const P = smoothedPRef.current;
+
           const ratio = palm > 0 ? dist(handLm[8], handLm[12]) / palm : 0;
           frameDataRef.current.ratio = ratio;
 
@@ -395,8 +499,7 @@ export function useTracking(opts: UseTrackingOptions) {
           frameDataRef.current.pinchReason = pinchReason;
 
           const anchor = cigaretteAnchor(handLm);
-          const dir = cigaretteDirection(handLm, curFlipDirection);
-          const mouth = frameDataRef.current.face?.mouthCenter;
+          const mouth = useFace ? frameDataRef.current.face?.mouthCenter ?? null : null;
 
           // === JARAK JEPITAN KE MULUT / TELAPAK ===
           if (useFace && mouth && palm > 0) {
@@ -407,27 +510,24 @@ export function useTracking(opts: UseTrackingOptions) {
 
           // === JARAK UJUNG FILTER KE MULUT / TELAPAK ===
           if (pinchActiveRef.current) {
-            const length = 1.1 * palm;
-            const filterTip = {
-              x: anchor.x - dir.x * 0.3 * length,
-              y: anchor.y - dir.y * 0.3 * length,
-            };
-            if (mouth) {
-              frameDataRef.current.mouthDist = dist(filterTip, mouth) / palm;
+            const computed = computeCigaretteTarget(
+              handLm,
+              P,
+              mouth,
+              lastValidVRef.current
+            );
+            if (mouth && palm > 0) {
+              frameDataRef.current.mouthDist =
+                dist(computed.pose.filterTip, mouth) / palm;
             } else {
               frameDataRef.current.mouthDist = null;
             }
-            frameDataRef.current.filterTipDist = dist(filterTip, anchor) / palm;
+            frameDataRef.current.filterTipDist =
+              palm > 0 ? dist(computed.pose.filterTip, anchor) / palm : null;
           } else {
             frameDataRef.current.filterTipDist = null;
             frameDataRef.current.mouthDist = null;
           }
-
-          targetCigRef.current = {
-            anchor,
-            angle: Math.atan2(dir.y, dir.x),
-            palm,
-          };
         } else {
           resetHandState();
         }
@@ -469,9 +569,9 @@ export function useTracking(opts: UseTrackingOptions) {
         if (curMode === 'NORMAL' && frameDataRef.current.hand) {
           const handLm = frameDataRef.current.hand;
           const palm = dist(handLm[0], handLm[9]);
+          const P = smoothedPRef.current ?? palm;
           const anchor = cigaretteAnchor(handLm);
-          const dir = cigaretteDirection(handLm, flipDirectionRef.current);
-          const mouth = frameDataRef.current.face?.mouthCenter;
+          const mouth = frameDataRef.current.face?.mouthCenter ?? null;
 
           if (mouth && palm > 0) {
             frameDataRef.current.anchorMouthDist = dist(anchor, mouth) / palm;
@@ -480,12 +580,14 @@ export function useTracking(opts: UseTrackingOptions) {
           }
 
           if (frameDataRef.current.pinch && mouth && palm > 0) {
-            const length = 1.1 * palm;
-            const filterTip = {
-              x: anchor.x - dir.x * 0.3 * length,
-              y: anchor.y - dir.y * 0.3 * length,
-            };
-            frameDataRef.current.mouthDist = dist(filterTip, mouth) / palm;
+            const computed = computeCigaretteTarget(
+              handLm,
+              P,
+              mouth,
+              lastValidVRef.current
+            );
+            frameDataRef.current.mouthDist =
+              dist(computed.pose.filterTip, mouth) / palm;
           } else {
             frameDataRef.current.mouthDist = null;
           }
@@ -671,7 +773,6 @@ export function useTracking(opts: UseTrackingOptions) {
     const useFace = curMode === 'EMBUS' || faceToggleRef.current;
     const curThreshold = thresholdRef.current;
     const curRequireRingPinky = requireRingPinkyRef.current;
-    const curFlipDirection = flipDirectionRef.current;
 
     // Cek masa berlaku posisi mulut tersimpan (4000 ms)
     if (useFace && lastMouthRef.current) {
@@ -724,34 +825,48 @@ export function useTracking(opts: UseTrackingOptions) {
         });
     }
 
-    // Perbarui target sudut jika arah rokok dibalik dan tangan masih ada
-    if (curMode === 'NORMAL' && frameDataRef.current.hand) {
-      const handLm = frameDataRef.current.hand;
-      const anchor = cigaretteAnchor(handLm);
-      const dir = cigaretteDirection(handLm, curFlipDirection);
-      const palm = dist(handLm[0], handLm[9]);
-      targetCigRef.current = {
-        anchor,
-        angle: Math.atan2(dir.y, dir.x),
-        palm,
-      };
+    const alpha = dtSec > 0 ? 1 - Math.exp(-CIG_SMOOTH_RATE * dtSec) : 0;
+
+    // Haluskan P (jarak 0 ke 9) berbasis waktu
+    if (curMode === 'NORMAL' && targetPRef.current !== null) {
+      if (smoothedPRef.current === null) {
+        smoothedPRef.current = targetPRef.current;
+      } else if (alpha > 0) {
+        smoothedPRef.current =
+          smoothedPRef.current + (targetPRef.current - smoothedPRef.current) * alpha;
+      }
     }
 
-    // === INTERPOLASI BERBASIS WAKTU UNTUK POSISI ROKOK DI SETIAP FRAME ===
+    // === INTERPOLASI BERBASIS WAKTU UNTUK POSISI & SUDUT ROKOK DI SETIAP FRAME ===
     if (
       curMode === 'NORMAL' &&
       frameDataRef.current.pinch &&
-      targetCigRef.current
+      frameDataRef.current.hand &&
+      smoothedPRef.current !== null
     ) {
-      const target = targetCigRef.current;
+      const P = smoothedPRef.current;
+      const mouth = faceToggleRef.current
+        ? frameDataRef.current.face?.mouthCenter ?? null
+        : null;
+      const computed = computeCigaretteTarget(
+        frameDataRef.current.hand,
+        P,
+        mouth,
+        lastValidVRef.current
+      );
+      if (computed.updateLastV) {
+        lastValidVRef.current = computed.v;
+      }
+      const target = computed.pose;
+
       if (!smoothedCigRef.current) {
         smoothedCigRef.current = {
-          anchor: { ...target.anchor },
+          filterTip: { ...target.filterTip },
           angle: target.angle,
-          palm: target.palm,
+          length: target.length,
+          thickness: target.thickness,
         };
-      } else if (dtSec > 0) {
-        const alpha = 1 - Math.exp(-CIG_SMOOTH_RATE * dtSec);
+      } else if (alpha > 0) {
         const cur = smoothedCigRef.current;
 
         let angleDiff = target.angle - cur.angle;
@@ -759,12 +874,13 @@ export function useTracking(opts: UseTrackingOptions) {
         while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
         smoothedCigRef.current = {
-          anchor: {
-            x: cur.anchor.x + (target.anchor.x - cur.anchor.x) * alpha,
-            y: cur.anchor.y + (target.anchor.y - cur.anchor.y) * alpha,
+          filterTip: {
+            x: cur.filterTip.x + (target.filterTip.x - cur.filterTip.x) * alpha,
+            y: cur.filterTip.y + (target.filterTip.y - cur.filterTip.y) * alpha,
           },
           angle: cur.angle + angleDiff * alpha,
-          palm: cur.palm + (target.palm - cur.palm) * alpha,
+          length: cur.length + (target.length - cur.length) * alpha,
+          thickness: cur.thickness + (target.thickness - cur.thickness) * alpha,
         };
       }
     } else {
@@ -775,13 +891,15 @@ export function useTracking(opts: UseTrackingOptions) {
     onDraw(ctx, {
       hand: curMode === 'NORMAL' ? frameDataRef.current.hand : null,
       face: frameDataRef.current.face,
+      video,
+      palm: curMode === 'NORMAL' ? smoothedPRef.current : null,
       pinch: curMode === 'NORMAL' ? frameDataRef.current.pinch : false,
       cigarette: smoothedCigRef.current,
       hideCigarette: curMode === 'EMBUS',
       threshold: curThreshold,
       requireRingPinky: curRequireRingPinky,
-      flipDirection: curFlipDirection,
       showHandPoints: showHandPointsRef.current,
+      fingerOcclude: fingerOccludeRef.current,
     });
 
     updateDebug();
@@ -816,7 +934,9 @@ export function useTracking(opts: UseTrackingOptions) {
       lastFaceRunTimeRef.current = 0;
       pinchActiveRef.current = false;
       pinchFramesRef.current = 0;
-      targetCigRef.current = null;
+      targetPRef.current = null;
+      smoothedPRef.current = null;
+      lastValidVRef.current = null;
       smoothedCigRef.current = null;
       lastMouthRef.current = null;
       handSamplesRef.current = [];

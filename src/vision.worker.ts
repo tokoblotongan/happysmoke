@@ -15,6 +15,7 @@ const FACE_MODEL =
 export interface WorkerPoint {
   x: number;
   y: number;
+  z?: number;
 }
 
 export type WorkerRequest =
@@ -150,6 +151,7 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
           landmarks = res.landmarks[0].map((p) => ({
             x: p.x * width,
             y: p.y * height,
+            z: p.z,
           }));
         }
       } catch (err) {

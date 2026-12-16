@@ -14,8 +14,8 @@ export default function App() {
   const [faceEnabled, setFaceEnabled] = useState(false);
   const [threshold, setThreshold] = useState(0.40);
   const [requireRingPinky, setRequireRingPinky] = useState(false);
-  const [flipDirection, setFlipDirection] = useState(false);
   const [showHandPoints, setShowHandPoints] = useState(true);
+  const [fingerOcclude, setFingerOcclude] = useState(true);
   const [cameraOn, setCameraOn] = useState(false);
 
   const onDraw = useCallback((ctx: CanvasRenderingContext2D, state: DrawState) => {
@@ -29,8 +29,8 @@ export default function App() {
     faceEnabled,
     threshold,
     requireRingPinky,
-    flipDirection,
     showHandPoints,
+    fingerOcclude,
     onDraw,
   });
 
@@ -82,15 +82,20 @@ export default function App() {
         <label className="toggle">
           <input
             type="checkbox"
+            checked={fingerOcclude}
+            onChange={(e) => setFingerOcclude(e.target.checked)}
+          />
+          Jari menutupi rokok
+        </label>
+
+        <label className="toggle">
+          <input
+            type="checkbox"
             checked={requireRingPinky}
             onChange={(e) => setRequireRingPinky(e.target.checked)}
           />
           Wajib jari manis &amp; kelingking menekuk
         </label>
-
-        <button onClick={() => setFlipDirection((v) => !v)}>
-          Balik arah
-        </button>
 
         <label className="slider">
           Ambang: {threshold.toFixed(2)}
