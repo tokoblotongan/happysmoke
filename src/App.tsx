@@ -1,20 +1,13 @@
-import { useRef, useState, useCallback, useEffect } from 'react';
+import { useRef, useState, useCallback } from 'react';
 import {
   useTracking,
   type DrawState,
   type FrameData,
-  type FaceInfo,
   type TrackingMode,
 } from './useTracking';
 import { drawFrame } from './drawCigarette';
 import { usePuffCycle } from './usePuffCycle';
-import {
-  spawnMouthSmoke,
-  spawnEmberSmoke,
-  updateSmoke,
-  drawSmoke,
-  type SmokeParticle,
-} from './smoke';
+import { Smoke } from './smokeEngine';
 
 export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -29,11 +22,13 @@ export default function App() {
   const [fingerOcclude, setFingerOcclude] = useState(true);
   const [cameraOn, setCameraOn] = useState(false);
 
-  const particlesRef = useRef<SmokeParticle[]>([]);
-  const lastFrameTimeRef = useRef<number>(performance.now());
-  const lastMouthSpawnRef = useRef<number>(0);
-  const lastEmberSpawnRef = useRef<number>(0);
-  const latestFaceRef = useRef<FaceInfo | null>(null);
+  const smokeRef = useRef<Smoke | null>(null);
+  if (!smokeRef.current) {
+    smokeRef.current = new Smoke();
+  }
+
+  const lastFrameTimeRef = useRef<number | null>(null);
+  const prevMouthSmokeRef = useRef(false);
   const lastPubRef = useRef<{
     showCigarette: boolean;
     emberGlow: number;
@@ -45,12 +40,13 @@ export default function App() {
   const onFrame = useCallback(
     (data: FrameData) => {
       const now = data.now;
-      const dt = Math.min(0.1, Math.max(0, (now - lastFrameTimeRef.current) / 1000));
+      const dtDetik =
+        lastFrameTimeRef.current !== null
+          ? Math.max(0, (now - lastFrameTimeRef.current) / 1000)
+          : 0;
       lastFrameTimeRef.current = now;
 
       const face = data.face;
-      latestFaceRef.current = face;
-
       const action = update(
         {
           pinch: data.pinch,
@@ -71,39 +67,34 @@ export default function App() {
         emberPulse: action.emberPulse,
       };
 
-      // spawn asap mulut
-      if (action.mouthSmoke && face?.mouthCenter) {
-        if (now - lastMouthSpawnRef.current > 40) {
-          lastMouthSpawnRef.current = now;
-          spawnMouthSmoke(
-            particlesRef.current,
-            face.mouthCenter.x,
-            face.mouthCenter.y,
-            face.mouthWidth ?? 40
-          );
-        }
-      }
+      const smoke = smokeRef.current;
+      if (!smoke) return;
 
-      // spawn asap ember saat SIAP + jepit aktif
-      if (
+      if (action.mouthSmoke && !prevMouthSmokeRef.current) {
+        smoke.exhale(2.2);
+      }
+      prevMouthSmokeRef.current = action.mouthSmoke;
+
+      const canvasW = canvasRef.current?.width ?? 0;
+      const mouth = face?.mouthCenter ?? null;
+      const mouthW = face?.mouthWidth ?? 0;
+      const dir = mouth && mouth.x < canvasW / 2 ? -0.12 : Math.PI + 0.12;
+      const ember =
         action.phase === 'SIAP' &&
         action.showCigarette &&
-        data.hand &&
         data.pinch &&
         data.cigarette
-      ) {
-        if (now - lastEmberSpawnRef.current > 90) {
-          lastEmberSpawnRef.current = now;
-          const cig = data.cigarette;
-          const emberTip = {
-            x: cig.filterTip.x + Math.cos(cig.angle) * cig.length,
-            y: cig.filterTip.y + Math.sin(cig.angle) * cig.length,
-          };
-          spawnEmberSmoke(particlesRef.current, emberTip.x, emberTip.y);
-        }
-      }
+          ? {
+              x:
+                data.cigarette.filterTip.x +
+                Math.cos(data.cigarette.angle) * data.cigarette.length,
+              y:
+                data.cigarette.filterTip.y +
+                Math.sin(data.cigarette.angle) * data.cigarette.length,
+            }
+          : null;
 
-      updateSmoke(particlesRef.current, dt);
+      smoke.update(dtDetik, { mouth, mouthW, dir, ember });
     },
     [update]
   );
@@ -116,7 +107,7 @@ export default function App() {
       emberGlow: pubState.emberGlow,
       emberPulse: pubState.emberPulse,
     });
-    drawSmoke(ctx, particlesRef.current);
+    smokeRef.current?.draw(ctx);
   }, []);
 
   const { state, startCamera, stopCamera } = useTracking({
@@ -135,56 +126,30 @@ export default function App() {
   const handleStart = useCallback(async () => {
     setCameraOn(true);
     reset();
-    particlesRef.current = [];
+    lastFrameTimeRef.current = null;
+    prevMouthSmokeRef.current = false;
+    smokeRef.current?.clear();
     await startCamera();
   }, [startCamera, reset]);
 
   const handleStop = useCallback(() => {
     setCameraOn(false);
+    lastFrameTimeRef.current = null;
+    prevMouthSmokeRef.current = false;
     stopCamera();
   }, [stopCamera]);
 
   // Tombol "Ulangi" saat SELESAI
   const handleRepeat = useCallback(() => {
     reset();
-    particlesRef.current = [];
+    prevMouthSmokeRef.current = false;
+    smokeRef.current?.clear();
   }, [reset]);
 
-  // Tombol "Tes Asap": semburan 2.5 detik dari mulut
+  // Tombol "Tes Asap" memanggil smoke.exhale(2.2)
   const handleTestSmoke = useCallback(() => {
-    const start = performance.now();
-    const tick = () => {
-      const now = performance.now();
-      const elapsed = (now - start) / 1000;
-      if (elapsed > 2.5) return;
-      const face = latestFaceRef.current;
-      if (face?.mouthCenter) {
-        spawnMouthSmoke(
-          particlesRef.current,
-          face.mouthCenter.x,
-          face.mouthCenter.y,
-          face.mouthWidth ?? 40
-        );
-      }
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
+    smokeRef.current?.exhale(2.2);
   }, []);
-
-  // update smoke saat kamera berhenti
-  useEffect(() => {
-    if (cameraOn) return;
-    let raf = 0;
-    const tick = () => {
-      const now = performance.now();
-      const dt = Math.min(0.1, Math.max(0, (now - lastFrameTimeRef.current) / 1000));
-      lastFrameTimeRef.current = now;
-      updateSmoke(particlesRef.current, dt);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [cameraOn]);
 
   const faceActive = mode === 'EMBUS' || faceEnabled;
   const phaseLabel =

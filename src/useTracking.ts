@@ -941,6 +941,19 @@ export function useTracking(opts: UseTrackingOptions) {
       smoothedCigRef.current = null;
     }
 
+    if (onFrameRef.current) {
+      const hand = curMode === 'NORMAL' ? frameDataRef.current.hand : null;
+      const palm = curMode === 'NORMAL' ? smoothedPRef.current : null;
+      onFrameRef.current({
+        hand,
+        face: frameDataRef.current.face,
+        pinch: curMode === 'NORMAL' ? frameDataRef.current.pinch : false,
+        palm,
+        cigarette: smoothedCigRef.current,
+        now,
+      });
+    }
+
     // === GAMBAR OVERLAY DI SETIAP REQUESTANIMATIONFRAME ===
     onDraw(ctx, {
       hand: curMode === 'NORMAL' ? frameDataRef.current.hand : null,
@@ -956,19 +969,6 @@ export function useTracking(opts: UseTrackingOptions) {
       showHandPoints: showHandPointsRef.current,
       fingerOcclude: fingerOccludeRef.current,
     });
-
-    if (onFrameRef.current) {
-      const hand = curMode === 'NORMAL' ? frameDataRef.current.hand : null;
-      const palm = curMode === 'NORMAL' ? smoothedPRef.current : null;
-      onFrameRef.current({
-        hand,
-        face: frameDataRef.current.face,
-        pinch: curMode === 'NORMAL' ? frameDataRef.current.pinch : false,
-        palm,
-        cigarette: smoothedCigRef.current,
-        now,
-      });
-    }
 
     updateDebug();
     rafRef.current = requestAnimationFrame(loop);
