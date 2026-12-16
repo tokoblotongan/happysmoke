@@ -1,8 +1,4 @@
-import type { DrawState, HandPoint } from './useTracking';
-import {
-  cigaretteAnchor,
-  cigaretteDirection,
-} from './useTracking';
+import type { DrawState } from './useTracking';
 
 const HAND_CONNECTIONS: [number, number][] = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -13,12 +9,8 @@ const HAND_CONNECTIONS: [number, number][] = [
   [0, 17],
 ];
 
-function dist(a: HandPoint, b: HandPoint): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
 export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
-  const { hand, face, pinch, flipDirection, showHandPoints } = state;
+  const { hand, face, pinch, cigarette, hideCigarette, showHandPoints } = state;
 
   // Gambar titik tengah bibir jika wajah terdeteksi / tersimpan
   if (face && face.mouthCenter) {
@@ -60,23 +52,20 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
     }
   }
 
-  // Gambar rokok jika jepit aktif
-  if (pinch) {
-    const anchor = cigaretteAnchor(hand);
-    const dir = cigaretteDirection(hand, flipDirection);
-    const palm = dist(hand[0], hand[9]);
+  // Gambar rokok jika jepit aktif dan tidak disembunyikan (Mode NORMAL)
+  if (!hideCigarette && pinch && cigarette) {
+    const { anchor, angle, palm } = cigarette;
     const length = 1.1 * palm;
     const thickness = 0.12 * palm;
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
 
     // Jangkar berada di 30% panjang dari ujung filter.
     // Ujung filter = anchor - dir * 0.3 * length
-    // Ujung bara = anchor + dir * 0.7 * length
     const filterTip = {
-      x: anchor.x - dir.x * 0.3 * length,
-      y: anchor.y - dir.y * 0.3 * length,
+      x: anchor.x - dirX * 0.3 * length,
+      y: anchor.y - dirY * 0.3 * length,
     };
-
-    const angle = Math.atan2(dir.y, dir.x);
 
     ctx.save();
     ctx.translate(filterTip.x, filterTip.y);

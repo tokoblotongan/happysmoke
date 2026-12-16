@@ -38,8 +38,17 @@ h1 {
   font-size: 0.9rem;
 }
 
-.controls button:hover {
+.controls button:hover:not(:disabled) {
   background: #1e56c9;
+}
+
+.controls button.active {
+  background: #16a34a;
+}
+
+.controls button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .toggle,
@@ -102,6 +111,11 @@ h1 {
   font-size: 0.85rem;
   line-height: 1.7;
   font-family: ui-monospace, monospace;
+}
+
+.loading {
+  color: #facc15;
+  font-weight: bold;
 }
 
 .pinch-on {
