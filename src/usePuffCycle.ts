@@ -8,6 +8,8 @@ export interface PuffState {
   count: number;
   d: number | null;
   buka: number | null;
+  lama: number;
+  tebal: number;
   bar: number; // 0..1
   hint: string;
   emberGlow: number; // 0..1
@@ -25,6 +27,12 @@ export interface PuffInputs {
   corner61: HandPoint | null;
   corner291: HandPoint | null;
   palm: number | null;
+  smokeBusy: boolean;
+}
+
+export interface ExhaleCommand {
+  duration: number;
+  thickness: number;
 }
 
 interface PuffInternal {
@@ -36,6 +44,11 @@ interface PuffInternal {
   exhaleStart: number;
   smokeStart: number | null;
   smokeElapsed: number;
+  exhaleDuration: number;
+  sawSmokeBusy: boolean;
+  mouthOpenTime: number;
+  mouthClosedTime: number;
+  smokeStopCalled: boolean;
 }
 
 function dist(a: HandPoint, b: HandPoint): number {
@@ -48,6 +61,10 @@ function anchorCigarette(hand: HandPoint[]): HandPoint {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
 export function usePuffCycle() {
   const internalRef = useRef<PuffInternal>({
     phase: 'SIAP',
@@ -58,6 +75,11 @@ export function usePuffCycle() {
     exhaleStart: 0,
     smokeStart: null,
     smokeElapsed: 0,
+    exhaleDuration: 0,
+    sawSmokeBusy: false,
+    mouthOpenTime: 0,
+    mouthClosedTime: 0,
+    smokeStopCalled: false,
   });
 
   const [pub, setPub] = useState<PuffState>({
@@ -65,6 +87,8 @@ export function usePuffCycle() {
     count: 0,
     d: null,
     buka: null,
+    lama: 0,
+    tebal: 0,
     bar: 0,
     hint: 'Dekatkan rokok ke mulut',
     emberGlow: 0,
@@ -83,12 +107,19 @@ export function usePuffCycle() {
       exhaleStart: 0,
       smokeStart: null,
       smokeElapsed: 0,
+      exhaleDuration: 0,
+      sawSmokeBusy: false,
+      mouthOpenTime: 0,
+      mouthClosedTime: 0,
+      smokeStopCalled: false,
     };
     setPub({
       phase: 'SIAP',
       count: 0,
       d: null,
       buka: null,
+      lama: 0,
+      tebal: 0,
       bar: 0,
       hint: 'Dekatkan rokok ke mulut',
       emberGlow: 0,
@@ -99,18 +130,29 @@ export function usePuffCycle() {
   }, []);
 
   /**
-   * Dipanggil setiap frame. Mengembalikan aksi untuk render:
+   * Dipanggil setiap frame. Mengembalikan aksi untuk render dan kontrol asap:
    * - phase
    * - showCigarette
    * - emberGlow / emberPulse
-   * - mouthSmoke: apakah harus spawn partikel mulut frame ini
+   * - exhaleCmd: perintah panggil smoke.exhale(...) SEKALI saat embusan mulai
+   * - stopCmd: perintah panggil smoke.stop() SEKALI saat mulut terbuka >= 0.8s lalu tertutup 0.5s
    */
   const update = useCallback((inputs: PuffInputs, now: number) => {
     const s = internalRef.current;
-    const dt = Math.min(0.1, (now - s.phaseStart) / 1000);
+    const dt = Math.min(0.1, Math.max(0, (now - s.phaseStart) / 1000));
     s.phaseStart = now;
 
-    const { pinch, hand, mouthCenter, lip13, lip14, corner61, corner291, palm } = inputs;
+    const {
+      pinch,
+      hand,
+      mouthCenter,
+      lip13,
+      lip14,
+      corner61,
+      corner291,
+      palm,
+      smokeBusy,
+    } = inputs;
 
     // hitung d
     let d: number | null = null;
@@ -130,7 +172,8 @@ export function usePuffCycle() {
     let showCigarette = true;
     let emberGlow = 0;
     let emberPulse = 0;
-    let mouthSmoke = false;
+    let exhaleCmd: ExhaleCommand | null = null;
+    let stopCmd = false;
     let hint = '';
     let bar = 0;
 
@@ -156,51 +199,77 @@ export function usePuffCycle() {
           }
         } else {
           s.handLostSince = null;
-          s.inhaleElapsed += dt;
+          s.inhaleElapsed = Math.min(4, s.inhaleElapsed + dt);
         }
 
-        bar = Math.min(1, s.inhaleElapsed / 2);
-        emberGlow = Math.min(1, s.inhaleElapsed / 2);
+        bar = Math.min(1, s.inhaleElapsed / 4);
+        emberGlow = bar;
         emberPulse = 0.5 + 0.5 * Math.sin(now / 90);
+        hint = bar >= 1 ? 'Turunkan tangan' : 'Tarik napas pelan...';
 
-        if (bar >= 1) {
-          hint = 'Turunkan tangan';
-          // tetap di ISAP sampai d > 1.2 (sesudah 1 detik) -> EMBUS
-          if (d !== null && d > 1.2) {
-            s.phase = 'EMBUS';
-            s.exhaleStart = now;
-            s.smokeStart = null;
-            s.smokeElapsed = 0;
-          }
-        } else if (s.inhaleElapsed < 1) {
-          if (d !== null && d > 1.2) {
+        if (d !== null && d > 1.2) {
+          if (s.inhaleElapsed < 1) {
             s.phase = 'SIAP';
             s.inhaleElapsed = 0;
-          }
-        } else {
-          if (d !== null && d > 1.2) {
+          } else {
             s.phase = 'EMBUS';
             s.exhaleStart = now;
             s.smokeStart = null;
             s.smokeElapsed = 0;
+            s.exhaleDuration = 0;
+            s.sawSmokeBusy = false;
+            s.mouthOpenTime = 0;
+            s.mouthClosedTime = 0;
+            s.smokeStopCalled = false;
           }
         }
         break;
       }
       case 'EMBUS': {
         showCigarette = false;
-        hint = 'Embuskan';
+        hint = 'Embuskan perlahan...';
+        const lamaCur = Math.min(4, s.inhaleElapsed);
+        const tebalCur = clamp((lamaCur - 1) / 3, 0, 1);
+        const isOpen = buka !== null && buka > 0.08;
+
         // asap mulai saat buka > 0.08, atau otomatis setelah 1.5 detik
         if (s.smokeStart === null) {
           const elapsed = (now - s.exhaleStart) / 1000;
-          if ((buka !== null && buka > 0.08) || elapsed >= 1.5) {
+          if (isOpen || elapsed >= 1.5) {
+            const duration = 1.5 + 2 * tebalCur;
             s.smokeStart = now;
             s.smokeElapsed = 0;
+            s.exhaleDuration = duration;
+            s.sawSmokeBusy = false;
+            s.mouthOpenTime = isOpen ? dt : 0;
+            s.mouthClosedTime = 0;
+            s.smokeStopCalled = false;
+            exhaleCmd = { duration, thickness: tebalCur };
           }
         } else {
           s.smokeElapsed += dt;
-          mouthSmoke = true;
-          if (s.smokeElapsed >= 2.5) {
+          if (smokeBusy) {
+            s.sawSmokeBusy = true;
+          }
+
+          if (isOpen) {
+            s.mouthOpenTime += dt;
+            s.mouthClosedTime = 0;
+          } else if (s.mouthOpenTime >= 0.8 && !s.smokeStopCalled) {
+            s.mouthClosedTime += dt;
+            if (s.mouthClosedTime >= 0.5) {
+              s.smokeStopCalled = true;
+              stopCmd = true;
+            }
+          }
+
+          const finishedBySmoke = s.sawSmokeBusy && !smokeBusy;
+          const finishedFallback =
+            !s.sawSmokeBusy && s.smokeElapsed >= s.exhaleDuration + 0.2;
+          const stuckNoMouth =
+            !mouthCenter && s.smokeElapsed >= s.exhaleDuration + 3.5;
+
+          if (finishedBySmoke || finishedFallback || stuckNoMouth) {
             s.count += 1;
             if (s.count >= 6) {
               s.phase = 'SELESAI';
@@ -222,6 +291,9 @@ export function usePuffCycle() {
       }
     }
 
+    const lama = Math.min(4, s.inhaleElapsed);
+    const tebal = clamp((lama - 1) / 3, 0, 1);
+
     // publikasikan state (dibatasi via perbandingan sederhana)
     setPub((prev) => {
       const next: PuffState = {
@@ -229,6 +301,8 @@ export function usePuffCycle() {
         count: s.count,
         d,
         buka,
+        lama,
+        tebal,
         bar,
         hint,
         emberGlow,
@@ -245,14 +319,23 @@ export function usePuffCycle() {
         prev.showCigarette === next.showCigarette &&
         prev.sessionDone === next.sessionDone &&
         prev.d === next.d &&
-        prev.buka === next.buka
+        prev.buka === next.buka &&
+        prev.lama === next.lama &&
+        prev.tebal === next.tebal
       ) {
         return prev;
       }
       return next;
     });
 
-    return { phase: s.phase, mouthSmoke, showCigarette, emberGlow, emberPulse };
+    return {
+      phase: s.phase,
+      showCigarette,
+      emberGlow,
+      emberPulse,
+      exhaleCmd,
+      stopCmd,
+    };
   }, []);
 
   // reset saat mount

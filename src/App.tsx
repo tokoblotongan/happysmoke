@@ -28,7 +28,6 @@ export default function App() {
   }
 
   const lastFrameTimeRef = useRef<number | null>(null);
-  const prevMouthSmokeRef = useRef(false);
   const lastPubRef = useRef<{
     showCigarette: boolean;
     emberGlow: number;
@@ -46,6 +45,7 @@ export default function App() {
           : 0;
       lastFrameTimeRef.current = now;
 
+      const smoke = smokeRef.current;
       const face = data.face;
       const action = update(
         {
@@ -57,6 +57,7 @@ export default function App() {
           corner61: face?.corner61 ?? null,
           corner291: face?.corner291 ?? null,
           palm: data.palm,
+          smokeBusy: smoke?.busy ?? false,
         },
         now
       );
@@ -67,13 +68,14 @@ export default function App() {
         emberPulse: action.emberPulse,
       };
 
-      const smoke = smokeRef.current;
       if (!smoke) return;
 
-      if (action.mouthSmoke && !prevMouthSmokeRef.current) {
-        smoke.exhale(2.2);
+      if (action.exhaleCmd) {
+        smoke.exhale(action.exhaleCmd.duration, action.exhaleCmd.thickness);
       }
-      prevMouthSmokeRef.current = action.mouthSmoke;
+      if (action.stopCmd) {
+        smoke.stop();
+      }
 
       const canvasW = canvasRef.current?.width ?? 0;
       const mouth = face?.mouthCenter ?? null;
@@ -127,7 +129,6 @@ export default function App() {
     setCameraOn(true);
     reset();
     lastFrameTimeRef.current = null;
-    prevMouthSmokeRef.current = false;
     smokeRef.current?.clear();
     await startCamera();
   }, [startCamera, reset]);
@@ -135,20 +136,18 @@ export default function App() {
   const handleStop = useCallback(() => {
     setCameraOn(false);
     lastFrameTimeRef.current = null;
-    prevMouthSmokeRef.current = false;
     stopCamera();
   }, [stopCamera]);
 
   // Tombol "Ulangi" saat SELESAI
   const handleRepeat = useCallback(() => {
     reset();
-    prevMouthSmokeRef.current = false;
     smokeRef.current?.clear();
   }, [reset]);
 
-  // Tombol "Tes Asap" memanggil smoke.exhale(2.2)
+  // Tombol "Tes Asap" memanggil smoke.exhale(2.5, 1)
   const handleTestSmoke = useCallback(() => {
-    smokeRef.current?.exhale(2.2);
+    smokeRef.current?.exhale(2.5, 1);
   }, []);
 
   const faceActive = mode === 'EMBUS' || faceEnabled;
@@ -303,6 +302,8 @@ export default function App() {
         <div>Fase: {phaseLabel}</div>
         <div>d: {pub.d !== null ? pub.d.toFixed(2) : '-'}</div>
         <div>buka: {pub.buka !== null ? pub.buka.toFixed(3) : '-'}</div>
+        <div>lama: {pub.lama.toFixed(2)}</div>
+        <div>tebal: {pub.tebal.toFixed(2)}</div>
         {state.workerError && (
           <div className="error">Error worker: {state.workerError}</div>
         )}

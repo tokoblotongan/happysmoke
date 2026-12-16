@@ -16,7 +16,7 @@ type Wisp = { x: number; y: number; age: number; seed: number };
 type AnyCanvas = HTMLCanvasElement;
 
 const SPRITE = 128;
-const MAX_PUFFS = 150;
+const MAX_PUFFS = 170;
 const WISP_LIFE = 1.6;
 
 function makeNoise(seed: number) {
@@ -75,12 +75,25 @@ export class Smoke {
   private puffDebt = 0;
   private wispDebt = 0;
   private unit = 30;
+  private thick = 0.6;
 
   constructor(create: () => AnyCanvas = () => document.createElement('canvas')) {
     this.sprites = [1, 2, 3, 4, 5, 6].map((s) => makeSprite(s, create));
   }
 
-  exhale(seconds = 2.2) { this.exhaleLeft = this.exhaleTotal = seconds; this.puffDebt = 0; }
+  /** thickness 0..1: makin lama isapan, makin tebal. */
+  exhale(seconds = 2.2, thickness = 0.6) {
+    this.exhaleLeft = this.exhaleTotal = seconds;
+    this.thick = Math.min(1, Math.max(0, thickness));
+    this.puffDebt = 0;
+  }
+  /** Panggil saat mulut ditutup: semburan diakhiri dengan halus. */
+  stop() {
+    if (this.exhaleLeft <= 0.3) return;
+    const done = 1 - this.exhaleLeft / this.exhaleTotal;
+    this.exhaleLeft = 0.3;
+    this.exhaleTotal = 0.3 / Math.max(0.05, 1 - done);
+  }
   get busy() { return this.exhaleLeft > 0 || this.puffs.length > 0; }
   clear() { this.puffs = []; this.wisps = []; this.exhaleLeft = 0; }
 
@@ -93,7 +106,7 @@ export class Smoke {
     if (this.exhaleLeft > 0 && input.mouth) {
       const done = 1 - this.exhaleLeft / this.exhaleTotal;
       const force = Math.min(1, done * 8) * (1 - done * done * 0.7);
-      this.puffDebt += dt * 48 * force;
+      this.puffDebt += dt * (30 + 40 * this.thick) * force;
       while (this.puffDebt >= 1) {
         this.puffDebt -= 1;
         if (this.puffs.length >= MAX_PUFFS) this.puffs.shift();
@@ -103,10 +116,10 @@ export class Smoke {
           x: input.mouth.x, y: input.mouth.y + (Math.random() - 0.5) * W * 0.12,
           vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
           age: 0, life: 1.8 + Math.random() * 1.4,
-          size: W * 0.35, grow: W * (1.7 + Math.random() * 2.3),
+          size: W * 0.35, grow: W * (1.7 + Math.random() * 2.3) * (0.8 + 0.35 * this.thick),
           rot: Math.random() * 6.28, spin: (Math.random() - 0.5) * 1.6,
           sprite: Math.floor(Math.random() * this.sprites.length),
-          alpha: 0.2 + Math.random() * 0.18, seed: Math.random() * 100,
+          alpha: (0.22 + Math.random() * 0.2) * (0.65 + 0.9 * this.thick), seed: Math.random() * 100,
         });
       }
       this.exhaleLeft -= dt;
