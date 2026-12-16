@@ -1,0 +1,6 @@
+{
+  "name": "Uji Kamera AR",
+  "description": "Aplikasi uji kamera AR untuk pelacakan tangan dan wajah menggunakan MediaPipe.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

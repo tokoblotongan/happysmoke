@@ -1,0 +1,122 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #111;
+  color: #eee;
+}
+
+.app {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0 0 12px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.controls button {
+  background: #2a6df4;
+  color: #fff;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.controls button:hover {
+  background: #1e56c9;
+}
+
+.toggle,
+.slider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: #ccc;
+}
+
+.slider {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.slider input[type='range'] {
+  width: 140px;
+}
+
+.stage {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.mirror-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 640px;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+  transform: scaleX(-1);
+}
+
+.video,
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.video {
+  display: block;
+}
+
+.canvas {
+  pointer-events: none;
+}
+
+.debug {
+  background: #1a1a1a;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 0.85rem;
+  line-height: 1.7;
+  font-family: ui-monospace, monospace;
+}
+
+.pinch-on {
+  color: #4ade80;
+  font-weight: bold;
+}
+
+.pinch-off {
+  color: #f87171;
+}
+
+.error {
+  margin-top: 8px;
+  color: #fca5a5;
+  background: #3a1111;
+  padding: 8px;
+  border-radius: 6px;
+}
