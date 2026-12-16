@@ -10,6 +10,7 @@ export default function App() {
   const [threshold, setThreshold] = useState(0.35);
   const [requireRingPinky, setRequireRingPinky] = useState(false);
   const [flipDirection, setFlipDirection] = useState(false);
+  const [showHandPoints, setShowHandPoints] = useState(true);
   const [cameraOn, setCameraOn] = useState(false);
 
   const onDraw = useCallback((ctx: CanvasRenderingContext2D, state: DrawState) => {
@@ -23,6 +24,7 @@ export default function App() {
     threshold,
     requireRingPinky,
     flipDirection,
+    showHandPoints,
     onDraw,
   });
 
@@ -54,6 +56,15 @@ export default function App() {
             onChange={(e) => setFaceEnabled(e.target.checked)}
           />
           Wajah ON/OFF
+        </label>
+
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={showHandPoints}
+            onChange={(e) => setShowHandPoints(e.target.checked)}
+          />
+          Tampilkan titik tangan
         </label>
 
         <label className="toggle">
@@ -97,6 +108,24 @@ export default function App() {
 
       <div className="debug">
         <div>FPS: {state.fps}</div>
+        <div>
+          Delegate aktif: Tangan {state.handDelegate ?? '-'} | Wajah{' '}
+          {state.faceDelegate ?? '-'}
+        </div>
+        <div>
+          Ukuran video asli:{' '}
+          {state.videoWidth && state.videoHeight
+            ? `${state.videoWidth}x${state.videoHeight}`
+            : '-'}
+        </div>
+        <div>
+          Rata-rata detectForVideo tangan:{' '}
+          {state.handDetectMs !== null ? `${state.handDetectMs.toFixed(2)} ms` : '-'}
+        </div>
+        <div>
+          Rata-rata detectForVideo wajah:{' '}
+          {state.faceDetectMs !== null ? `${state.faceDetectMs.toFixed(2)} ms` : '-'}
+        </div>
         <div>Tangan terdeteksi: {state.handDetected ? 'Ya' : 'Tidak'}</div>
         <div>Wajah terdeteksi: {state.faceDetected ? 'Ya' : 'Tidak'}</div>
         <div>Rasio: {state.ratio !== null ? state.ratio.toFixed(3) : '-'}</div>
@@ -110,6 +139,17 @@ export default function App() {
           Jarak ujung filter ke mulut / telapak:{' '}
           {state.mouthDist !== null ? state.mouthDist.toFixed(2) : '-'}
         </div>
+        {faceEnabled && (
+          <>
+            <div>
+              Jarak jepitan ke mulut / telapak:{' '}
+              {state.anchorMouthDist !== null ? state.anchorMouthDist.toFixed(2) : '-'}
+            </div>
+            <div>
+              mulut: {state.mouthSource ?? '-'}
+            </div>
+          </>
+        )}
         {state.error && <div className="error">{state.error}</div>}
       </div>
     </div>

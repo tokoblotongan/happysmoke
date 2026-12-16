@@ -18,9 +18,9 @@ function dist(a: HandPoint, b: HandPoint): number {
 }
 
 export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
-  const { hand, face, pinch, flipDirection } = state;
+  const { hand, face, pinch, flipDirection, showHandPoints } = state;
 
-  // Gambar titik tengah bibir jika wajah terdeteksi
+  // Gambar titik tengah bibir jika wajah terdeteksi / tersimpan
   if (face && face.mouthCenter) {
     ctx.beginPath();
     ctx.arc(face.mouthCenter.x, face.mouthCenter.y, 6, 0, Math.PI * 2);
@@ -33,29 +33,31 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
 
   if (!hand) return;
 
-  // Gambar 21 titik tangan
-  for (let i = 0; i < hand.length; i++) {
-    const p = hand[i];
-    ctx.beginPath();
-    if (i === 8) {
-      ctx.fillStyle = '#00ff00';
-    } else if (i === 12) {
-      ctx.fillStyle = '#ff0000';
-    } else {
-      ctx.fillStyle = '#00aaff';
+  if (showHandPoints) {
+    // Gambar 21 titik tangan
+    for (let i = 0; i < hand.length; i++) {
+      const p = hand[i];
+      ctx.beginPath();
+      if (i === 8) {
+        ctx.fillStyle = '#00ff00';
+      } else if (i === 12) {
+        ctx.fillStyle = '#ff0000';
+      } else {
+        ctx.fillStyle = '#00aaff';
+      }
+      ctx.arc(p.x, p.y, i === 8 || i === 12 ? 6 : 4, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.arc(p.x, p.y, i === 8 || i === 12 ? 6 : 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
 
-  // Gambar garis koneksi tangan
-  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-  ctx.lineWidth = 2;
-  for (const [a, b] of HAND_CONNECTIONS) {
-    ctx.beginPath();
-    ctx.moveTo(hand[a].x, hand[a].y);
-    ctx.lineTo(hand[b].x, hand[b].y);
-    ctx.stroke();
+    // Gambar garis koneksi tangan
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 2;
+    for (const [a, b] of HAND_CONNECTIONS) {
+      ctx.beginPath();
+      ctx.moveTo(hand[a].x, hand[a].y);
+      ctx.lineTo(hand[b].x, hand[b].y);
+      ctx.stroke();
+    }
   }
 
   // Gambar rokok jika jepit aktif
