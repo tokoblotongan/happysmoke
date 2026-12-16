@@ -14,7 +14,7 @@ export default function App() {
   const [delegate, setDelegate] = useState<DelegateType>('GPU');
   const [mode, setMode] = useState<TrackingMode>('NORMAL');
   const [faceEnabled, setFaceEnabled] = useState(false);
-  const [threshold, setThreshold] = useState(0.35);
+  const [threshold, setThreshold] = useState(0.40);
   const [requireRingPinky, setRequireRingPinky] = useState(false);
   const [flipDirection, setFlipDirection] = useState(false);
   const [showHandPoints, setShowHandPoints] = useState(true);
@@ -140,6 +140,7 @@ export default function App() {
       <div className="debug">
         {state.loadingModels && <div className="loading">memuat model...</div>}
         <div>FPS: {state.fps}</div>
+        <div>Alasan JEPIT tidak aktif: {state.pinchReason ?? '-'}</div>
         <div>Mode aktif: {mode}</div>
         <div>
           Delegate aktif: Tangan {state.handDelegate ?? '-'} | Wajah{' '}

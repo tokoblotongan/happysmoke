@@ -46,6 +46,7 @@ export interface TrackingState {
   faceDetected: boolean;
   ratio: number | null;
   pinch: boolean;
+  pinchReason: string | null;
   filterTipDist: number | null;
   mouthDist: number | null;
   anchorMouthDist: number | null;
@@ -164,6 +165,7 @@ export function useTracking(opts: UseTrackingOptions) {
     faceDetected: false,
     ratio: null,
     pinch: false,
+    pinchReason: null,
     filterTipDist: null,
     mouthDist: null,
     anchorMouthDist: null,
@@ -222,6 +224,7 @@ export function useTracking(opts: UseTrackingOptions) {
     mouthSource: MouthSource | null;
     ratio: number | null;
     pinch: boolean;
+    pinchReason: string | null;
     filterTipDist: number | null;
     mouthDist: number | null;
     anchorMouthDist: number | null;
@@ -234,6 +237,7 @@ export function useTracking(opts: UseTrackingOptions) {
     mouthSource: null,
     ratio: null,
     pinch: false,
+    pinchReason: null,
     filterTipDist: null,
     mouthDist: null,
     anchorMouthDist: null,
@@ -245,6 +249,7 @@ export function useTracking(opts: UseTrackingOptions) {
     frameDataRef.current.hand = null;
     frameDataRef.current.ratio = null;
     frameDataRef.current.pinch = false;
+    frameDataRef.current.pinchReason = null;
     frameDataRef.current.filterTipDist = null;
     frameDataRef.current.mouthDist = null;
     frameDataRef.current.anchorMouthDist = null;
@@ -471,6 +476,7 @@ export function useTracking(opts: UseTrackingOptions) {
       faceDetected: fd.faceLive,
       ratio: fd.ratio,
       pinch: fd.pinch,
+      pinchReason: fd.pinchReason,
       filterTipDist: fd.filterTipDist,
       mouthDist: fd.mouthDist,
       anchorMouthDist: fd.anchorMouthDist,
@@ -648,8 +654,8 @@ export function useTracking(opts: UseTrackingOptions) {
           const ratio = palm > 0 ? dist(handLm[8], handLm[12]) / palm : 0;
           frameDataRef.current.ratio = ratio;
 
-          const indexStraight = dist(handLm[0], handLm[8]) > dist(handLm[0], handLm[6]);
-          const middleStraight = dist(handLm[0], handLm[12]) > dist(handLm[0], handLm[10]);
+          const indexStraight = dist(handLm[0], handLm[8]) > 1.2 * palm;
+          const middleStraight = dist(handLm[0], handLm[12]) > 1.2 * palm;
 
           let ringPinkyOk = true;
           if (curRequireRingPinky) {
@@ -666,7 +672,7 @@ export function useTracking(opts: UseTrackingOptions) {
           } else {
             if (ratio < curThreshold && indexStraight && middleStraight && ringPinkyOk) {
               pinchFramesRef.current++;
-              if (pinchFramesRef.current >= 3) {
+              if (pinchFramesRef.current >= 2) {
                 pinchActiveRef.current = true;
               }
             } else {
@@ -674,6 +680,18 @@ export function useTracking(opts: UseTrackingOptions) {
             }
           }
           frameDataRef.current.pinch = pinchActiveRef.current;
+
+          let pinchReason: string | null = null;
+          if (!pinchActiveRef.current) {
+            if (!(ratio < curThreshold)) {
+              pinchReason = 'rasio terlalu besar';
+            } else if (!(indexStraight && middleStraight)) {
+              pinchReason = 'jari tidak lurus';
+            } else if (!ringPinkyOk) {
+              pinchReason = 'jari manis/kelingking';
+            }
+          }
+          frameDataRef.current.pinchReason = pinchReason;
 
           const anchor = cigaretteAnchor(handLm);
           const dir = cigaretteDirection(handLm, curFlipDirection);
