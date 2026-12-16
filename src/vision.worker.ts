@@ -61,19 +61,45 @@ async function initModels() {
     handLandmarker = null;
     faceLandmarker = null;
 
-    const fileset = await FilesetResolver.forVisionTasks(WASM_URL, true);
+    let fileset: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
+    try {
+      fileset = await FilesetResolver.forVisionTasks(WASM_URL, true);
+    } catch (err) {
+      const e = err as Error;
+      throw new Error(`fileset: ${e?.message || 'Gagal memuat fileset WASM.'}`);
+    }
 
-    handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: HAND_MODEL, delegate: 'GPU' },
-      runningMode: 'VIDEO',
-      numHands: 1,
-    });
+    async function setFactory() {
+      const mod = await import(/* @vite-ignore */ fileset.wasmLoaderPath);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (self as any).ModuleFactory = mod.default;
+    }
 
-    faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'GPU' },
-      runningMode: 'VIDEO',
-      numFaces: 1,
-    });
+    try {
+      await setFactory();
+      handLandmarker = await HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: HAND_MODEL, delegate: 'GPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+        canvas: new OffscreenCanvas(1, 1),
+      });
+    } catch (err) {
+      const e = err as Error;
+      throw new Error(`tangan: ${e?.message || 'Gagal memuat model tangan.'}`);
+    }
+
+    try {
+      await setFactory();
+      faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'GPU' },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        canvas: new OffscreenCanvas(1, 1),
+      });
+    } catch (err) {
+      const e = err as Error;
+      throw new Error(`wajah: ${e?.message || 'Gagal memuat model wajah.'}`);
+    }
 
     workerSelf.postMessage({ type: 'ready' });
   } catch (err) {
