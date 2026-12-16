@@ -1,1 +1,1 @@
-{"root":["./src/App.tsx","./src/drawCigarette.ts","./src/main.tsx","./src/useTracking.ts","./src/vision.worker.ts"],"version":"5.7.2"}
+{"root":["./src/App.tsx","./src/drawCigarette.ts","./src/main.tsx","./src/smoke.ts","./src/usePuffCycle.ts","./src/useTracking.ts","./src/vision.worker.ts"],"version":"5.7.2"}

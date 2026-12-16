@@ -1,0 +1,1548 @@
+
+
+### `src/smoke.ts` (baru)
+
+```ts
+export interface SmokeParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  life: number;
+  size0: number;
+  size1: number;
+  rotation: number;
+  rotSpeed: number;
+  alpha: number;
+  origin: 'mouth' | 'ember';
+}
+
+let smokeSprite: HTMLCanvasElement | null = null;
+
+/** Buat SATU gambar lingkaran lembut (gradasi radial) sekali saja. */
+export function getSmokeSprite(): HTMLCanvasElement {
+  if (smokeSprite) return smokeSprite;
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(
+    size / 2,
+    size / 2,
+    0,
+    size / 2,
+    size / 2,
+    size / 2
+  );
+  grad.addColorStop(0, 'rgba(255,255,255,0.9)');
+  grad.addColorStop(0.35, 'rgba(255,255,255,0.45)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  smokeSprite = c;
+  return c;
+}
+
+export function spawnMouthSmoke(
+  particles: SmokeParticle[],
+  x: number,
+  y: number,
+  mouthWidth: number
+): void {
+  if (particles.length >= 80) return;
+  const baseSize = Math.max(8, mouthWidth * 0.35);
+  particles.push({
+    x,
+    y,
+    vx: (Math.random() - 0.5) * 0.04 * mouthWidth,
+    vy: 0.06 * mouthWidth + Math.random() * 0.02 * mouthWidth,
+    age: 0,
+    life: 2 + Math.random(),
+    size0: baseSize * (0.5 + Math.random() * 0.3),
+    size1: baseSize * (4 + Math.random() * 2),
+    rotation: Math.random() * Math.PI * 2,
+    rotSpeed: (Math.random() - 0.5) * 0.8,
+    alpha: 0.55 + Math.random() * 0.2,
+    origin: 'mouth',
+  });
+}
+
+export function spawnEmberSmoke(
+  particles: SmokeParticle[],
+  x: number,
+  y: number
+): void {
+  // hitung partikel ember yang masih hidup
+  let emberCount = 0;
+  for (const p of particles) {
+    if (p.origin === 'ember' && p.age < p.life) emberCount++;
+  }
+  if (emberCount >= 25) return;
+  particles.push({
+    x,
+    y,
+    vx: (Math.random() - 0.5) * 6,
+    vy: -18 - Math.random() * 14,
+    age: 0,
+    life: 1.2 + Math.random() * 0.8,
+    size0: 4 + Math.random() * 3,
+    size1: 14 + Math.random() * 8,
+    rotation: Math.random() * Math.PI * 2,
+    rotSpeed: (Math.random() - 0.5) * 1.2,
+    alpha: 0.35 + Math.random() * 0.15,
+    origin: 'ember',
+  });
+}
+
+export function updateSmoke(particles: SmokeParticle[], dt: number): void {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.age += dt;
+    if (p.age >= p.life) {
+      particles.splice(i, 1);
+      continue;
+    }
+    const t = p.age / p.life;
+
+    if (p.origin === 'mouth') {
+      // melambat: kecepatan dikurangi seiring waktu
+      const damp = 1 - t * 0.85;
+      p.x += p.vx * dt * damp;
+      p.y += p.vy * dt * damp;
+      // naik sedikit setelah awal
+      if (t > 0.3) p.vy -= 4 * dt;
+    } else {
+      // ember: naik berkelok
+      p.x += (p.vx + Math.sin(p.age * 3 + p.rotation) * 10) * dt;
+      p.y += p.vy * dt;
+      p.vy *= 1 - 0.15 * dt;
+    }
+    p.rotation += p.rotSpeed * dt;
+  }
+}
+
+export function drawSmoke(
+  ctx: CanvasRenderingContext2D,
+  particles: SmokeParticle[]
+): void {
+  const sprite = getSmokeSprite();
+  for (const p of particles) {
+    const t = p.age / p.life;
+    const size = p.size0 + (p.size1 - p.size0) * t;
+    // pudar di akhir
+    const fade = t < 0.6 ? 1 : 1 - (t - 0.6) / 0.4;
+    const alpha = p.alpha * fade;
+    if (alpha <= 0.01) continue;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rotation);
+    ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+    ctx.restore();
+  }
+}
+```
+
+---
+
+### `src/usePuffCycle.ts` (baru)
+
+```ts
+import { useRef, useState, useCallback, useEffect } from 'react';
+import type { HandPoint } from './useTracking';
+
+export type PuffPhase = 'SIAP' | 'ISAP' | 'EMBUS' | 'SELESAI';
+
+export interface PuffState {
+  phase: PuffPhase;
+  count: number;
+  d: number | null;
+  buka: number | null;
+  bar: number; // 0..1
+  hint: string;
+  emberGlow: number; // 0..1
+  emberPulse: number;
+  showCigarette: boolean;
+  sessionDone: boolean;
+}
+
+export interface PuffInputs {
+  pinch: boolean;
+  hand: HandPoint[] | null;
+  mouthCenter: HandPoint | null;
+  lip13: HandPoint | null;
+  lip14: HandPoint | null;
+  corner61: HandPoint | null;
+  corner291: HandPoint | null;
+  palm: number | null;
+}
+
+interface PuffInternal {
+  phase: PuffPhase;
+  count: number;
+  phaseStart: number;
+  inhaleElapsed: number;
+  handLostSince: number | null;
+  exhaleStart: number;
+  smokeStart: number | null;
+  smokeElapsed: number;
+}
+
+function dist(a: HandPoint, b: HandPoint): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function anchorCigarette(hand: HandPoint[]): HandPoint {
+  const a = hand[7];
+  const b = hand[11];
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+export function usePuffCycle() {
+  const internalRef = useRef<PuffInternal>({
+    phase: 'SIAP',
+    count: 0,
+    phaseStart: performance.now(),
+    inhaleElapsed: 0,
+    handLostSince: null,
+    exhaleStart: 0,
+    smokeStart: null,
+    smokeElapsed: 0,
+  });
+
+  const [pub, setPub] = useState<PuffState>({
+    phase: 'SIAP',
+    count: 0,
+    d: null,
+    buka: null,
+    bar: 0,
+    hint: 'Dekatkan rokok ke mulut',
+    emberGlow: 0,
+    emberPulse: 0,
+    showCigarette: true,
+    sessionDone: false,
+  });
+
+  const reset = useCallback(() => {
+    internalRef.current = {
+      phase: 'SIAP',
+      count: 0,
+      phaseStart: performance.now(),
+      inhaleElapsed: 0,
+      handLostSince: null,
+      exhaleStart: 0,
+      smokeStart: null,
+      smokeElapsed: 0,
+    };
+  }, []);
+
+  /**
+   * Dipanggil setiap frame. Mengembalikan aksi untuk render:
+   * - showCigarette
+   * - emberGlow / emberPulse
+   * - mouthSmoke: apakah harus spawn partikel mulut frame ini
+   * - smokeSpriteOrigin untuk ember
+   */
+  const update = useCallback((inputs: PuffInputs, now: number) => {
+    const s = internalRef.current;
+    const dt = Math.min(0.1, (now - s.phaseStart) / 1000);
+    s.phaseStart = now;
+
+    const { pinch, hand, mouthCenter, lip13, lip14, corner61, corner291, palm } = inputs;
+
+    // hitung d
+    let d: number | null = null;
+    if (hand && mouthCenter && palm && palm > 0) {
+      const anchor = anchorCigarette(hand);
+      d = dist(anchor, mouthCenter) / palm;
+    }
+
+    // buka
+    let buka: number | null = null;
+    if (lip13 && lip14 && corner61 && corner291) {
+      const lipGap = dist(lip13, lip14);
+      const mouthW = dist(corner61, corner291);
+      if (mouthW > 0) buka = lipGap / mouthW;
+    }
+
+    let showCigarette = true;
+    let emberGlow = 0;
+    let emberPulse = 0;
+    let mouthSmoke = false;
+    let hint = '';
+    let bar = 0;
+
+    switch (s.phase) {
+      case 'SIAP': {
+        hint = 'Dekatkan rokok ke mulut';
+        if (pinch && d !== null && d < 0.8) {
+          s.phase = 'ISAP';
+          s.inhaleElapsed = 0;
+          s.handLostSince = null;
+        }
+        break;
+      }
+      case 'ISAP': {
+        // tangan hilang < 0.7 detik diabaikan
+        if (!hand) {
+          if (s.handLostSince === null) s.handLostSince = now;
+          if (now - s.handLostSince > 700) {
+            s.phase = 'SIAP';
+            s.handLostSince = null;
+            s.inhaleElapsed = 0;
+            break;
+          }
+        } else {
+          s.handLostSince = null;
+          s.inhaleElapsed += dt;
+        }
+
+        bar = Math.min(1, s.inhaleElapsed / 2);
+        emberGlow = Math.min(1, s.inhaleElapsed / 2);
+        emberPulse = 0.5 + 0.5 * Math.sin(now / 90);
+
+        if (bar >= 1) {
+          hint = 'Turunkan tangan';
+          // tetap di ISAP sampai d > 1.2 (sesudah 1 detik) -> EMBUS
+          if (d !== null && d > 1.2) {
+            s.phase = 'EMBUS';
+            s.exhaleStart = now;
+            s.smokeStart = null;
+            s.smokeElapsed = 0;
+          }
+        } else if (s.inhaleElapsed < 1) {
+          if (d !== null && d > 1.2) {
+            s.phase = 'SIAP';
+            s.inhaleElapsed = 0;
+          }
+        } else {
+          if (d !== null && d > 1.2) {
+            s.phase = 'EMBUS';
+            s.exhaleStart = now;
+            s.smokeStart = null;
+            s.smokeElapsed = 0;
+          }
+        }
+        break;
+      }
+      case 'EMBUS': {
+        showCigarette = false;
+        hint = 'Embuskan';
+        // asap mulai saat buka > 0.08, atau otomatis setelah 1.5 detik
+        if (s.smokeStart === null) {
+          const elapsed = (now - s.exhaleStart) / 1000;
+          if ((buka !== null && buka > 0.08) || elapsed >= 1.5) {
+            s.smokeStart = now;
+            s.smokeElapsed = 0;
+          }
+        } else {
+          s.smokeElapsed += dt;
+          mouthSmoke = true;
+          if (s.smokeElapsed >= 2.5) {
+            s.count += 1;
+            if (s.count >= 6) {
+              s.phase = 'SELESAI';
+              hint = 'Sesi selesai';
+            } else {
+              s.phase = 'SIAP';
+              s.inhaleElapsed = 0;
+              s.handLostSince = null;
+              hint = 'Dekatkan rokok ke mulut';
+            }
+          }
+        }
+        break;
+      }
+      case 'SELESAI': {
+        showCigarette = false;
+        hint = 'Sesi selesai';
+        break;
+      }
+    }
+
+    // publikasikan state (dibatasi via perbandingan sederhana)
+    setPub((prev) => {
+      const next: PuffState = {
+        phase: s.phase,
+        count: s.count,
+        d,
+        buka,
+        bar,
+        hint,
+        emberGlow,
+        emberPulse,
+        showCigarette,
+        sessionDone: s.phase === 'SELESAI',
+      };
+      // hindari rerender berlebihan jika sama persis
+      if (
+        prev.phase === next.phase &&
+        prev.count === next.count &&
+        prev.bar === next.bar &&
+        prev.hint === next.hint &&
+        prev.showCigarette === next.showCigarette &&
+        prev.sessionDone === next.sessionDone &&
+        prev.d === next.d &&
+        prev.buka === next.buka
+      ) {
+        return prev;
+      }
+      return next;
+    });
+
+    return { mouthSmoke, showCigarette, emberGlow, emberPulse };
+  }, []);
+
+  // reset saat mount
+  useEffect(() => {
+    reset();
+  }, [reset]);
+
+  return { pub, update, reset };
+}
+```
+
+---
+
+### `src/useTracking.ts` (diubah — hanya menambah lipatan worker/lips & asap, tidak mengubah logika jepit, model, atau rokok)
+
+```ts
+import { useEffect, useRef, useState, useCallback } from 'react';
+import {
+  HandLandmarker,
+  FaceLandmarker,
+  FilesetResolver,
+} from '@mediapipe/tasks-vision';
+
+const WASM_VERSION = '0.10.14';
+const WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${WASM_VERSION}/wasm`;
+
+const HAND_MODEL =
+  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const FACE_MODEL =
+  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+export interface HandPoint {
+  x: number;
+  y: number;
+}
+export type HandLandmarks = HandPoint[];
+
+export interface FaceInfo {
+  mouthCenter: HandPoint | null;
+  lip13: HandPoint | null;
+  lip14: HandPoint | null;
+  corner61: HandPoint | null;
+  corner291: HandPoint | null;
+  mouthWidth: number | null;
+}
+
+export interface TrackingState {
+  hand: HandLandmarks | null;
+  face: FaceInfo | null;
+  fps: number;
+  handDetected: boolean;
+  faceDetected: boolean;
+  ratio: number | null;
+  pinch: boolean;
+  filterTipDist: number | null;
+  mouthDist: number | null;
+  error: string | null;
+}
+
+export interface UseTrackingOptions {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  faceEnabled: boolean;
+  threshold: number;
+  requireRingPinky: boolean;
+  flipDirection: boolean;
+  onDraw: (ctx: CanvasRenderingContext2D, state: DrawState) => void;
+  onFrame?: (data: FrameData) => void;
+}
+
+export interface DrawState {
+  hand: HandLandmarks | null;
+  face: FaceInfo | null;
+  pinch: boolean;
+  threshold: number;
+  requireRingPinky: boolean;
+  flipDirection: boolean;
+}
+
+export interface FrameData {
+  hand: HandLandmarks | null;
+  face: FaceInfo | null;
+  pinch: boolean;
+  palm: number | null;
+  now: number;
+}
+
+function dist(a: HandPoint, b: HandPoint): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function avg(pts: HandPoint[]): HandPoint {
+  let x = 0;
+  let y = 0;
+  for (const p of pts) {
+    x += p.x;
+    y += p.y;
+  }
+  return { x: x / pts.length, y: y / pts.length };
+}
+
+export function cigaretteAnchor(lm: HandLandmarks): HandPoint {
+  return avg([lm[6], lm[7], lm[10], lm[11]]);
+}
+
+export function fingerDirection(lm: HandLandmarks): HandPoint {
+  const a = avg([lm[5], lm[9]]);
+  const b = avg([lm[8], lm[12]]);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return { x: dx / len, y: dy / len };
+}
+
+export function cigaretteDirection(lm: HandLandmarks, flip: boolean): HandPoint {
+  const f = fingerDirection(lm);
+  let dx = -f.y;
+  let dy = f.x;
+  if (flip) {
+    dx = -dx;
+    dy = -dy;
+  }
+  return { x: dx, y: dy };
+}
+
+export function useTracking(opts: UseTrackingOptions) {
+  const {
+    videoRef,
+    canvasRef,
+    faceEnabled,
+    threshold,
+    requireRingPinky,
+    flipDirection,
+    onDraw,
+    onFrame,
+  } = opts;
+
+  const [state, setState] = useState<TrackingState>({
+    hand: null,
+    face: null,
+    fps: 0,
+    handDetected: false,
+    faceDetected: false,
+    ratio: null,
+    pinch: false,
+    filterTipDist: null,
+    mouthDist: null,
+    error: null,
+  });
+
+  const handLandmarkerRef = useRef<HandLandmarker | null>(null);
+  const faceLandmarkerRef = useRef<FaceLandmarker | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const runningRef = useRef(false);
+  const lastVideoTimeRef = useRef(-1);
+  const frameCountRef = useRef(0);
+  const pinchFramesRef = useRef(0);
+  const pinchActiveRef = useRef(false);
+  const smoothedPosRef = useRef<HandPoint | null>(null);
+  const smoothedAngleRef = useRef<number | null>(null);
+  const lastDebugUpdateRef = useRef(0);
+  const fpsCounterRef = useRef({ frames: 0, last: performance.now() });
+  const faceToggleRef = useRef(false);
+  const handFirstRef = useRef(true);
+
+  const frameDataRef = useRef<{
+    hand: HandLandmarks | null;
+    face: FaceInfo | null;
+    ratio: number | null;
+    pinch: boolean;
+    filterTipDist: number | null;
+    mouthDist: number | null;
+  }>({
+    hand: null,
+    face: null,
+    ratio: null,
+    pinch: false,
+    filterTipDist: null,
+    mouthDist: null,
+  });
+
+  useEffect(() => {
+    faceToggleRef.current = faceEnabled;
+  }, [faceEnabled]);
+
+  const stopCamera = useCallback(() => {
+    runningRef.current = false;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    const v = videoRef.current;
+    if (v) {
+      v.srcObject = null;
+    }
+  }, [videoRef]);
+
+  const loadModels = useCallback(async () => {
+    if (handLandmarkerRef.current && faceLandmarkerRef.current) return;
+    const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
+
+    let hand: HandLandmarker;
+    try {
+      hand = await HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: HAND_MODEL, delegate: 'GPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+      });
+    } catch {
+      hand = await HandLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: HAND_MODEL, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numHands: 1,
+      });
+    }
+    handLandmarkerRef.current = hand;
+
+    let face: FaceLandmarker;
+    try {
+      face = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'GPU' },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+      });
+    } catch {
+      face = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'CPU' },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+      });
+    }
+    faceLandmarkerRef.current = face;
+  }, []);
+
+  const updateDebug = useCallback(() => {
+    const now = performance.now();
+    if (now - lastDebugUpdateRef.current < 200) return;
+    lastDebugUpdateRef.current = now;
+
+    const counter = fpsCounterRef.current;
+    const elapsed = now - counter.last;
+    let fps = 0;
+    if (elapsed > 0) {
+      fps = (counter.frames * 1000) / elapsed;
+    }
+    counter.frames = 0;
+    counter.last = now;
+
+    const fd = frameDataRef.current;
+    setState({
+      hand: fd.hand,
+      face: fd.face,
+      fps: Math.round(fps),
+      handDetected: !!fd.hand,
+      faceDetected: !!fd.face,
+      ratio: fd.ratio,
+      pinch: fd.pinch,
+      filterTipDist: fd.filterTipDist,
+      mouthDist: fd.mouthDist,
+      error: null,
+    });
+  }, []);
+
+  const loop = useCallback(() => {
+    if (!runningRef.current) return;
+
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) {
+      rafRef.current = requestAnimationFrame(loop);
+      return;
+    }
+
+    if (video.readyState < 2) {
+      rafRef.current = requestAnimationFrame(loop);
+      return;
+    }
+
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      rafRef.current = requestAnimationFrame(loop);
+      return;
+    }
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    frameCountRef.current++;
+    fpsCounterRef.current.frames++;
+
+    const now = performance.now();
+    const videoTime = video.currentTime;
+
+    if (videoTime !== lastVideoTimeRef.current) {
+      lastVideoTimeRef.current = videoTime;
+
+      const useFace = faceToggleRef.current;
+
+      let runHand = true;
+      let runFace = false;
+      if (useFace) {
+        if (handFirstRef.current) {
+          runHand = true;
+          runFace = false;
+        } else {
+          runHand = false;
+          runFace = true;
+        }
+        handFirstRef.current = !handFirstRef.current;
+      }
+
+      let handLm: HandLandmarks | null = null;
+
+      if (runHand && handLandmarkerRef.current) {
+        try {
+          const res = handLandmarkerRef.current.detectForVideo(video, now);
+          if (res.landmarks && res.landmarks.length > 0) {
+            handLm = res.landmarks[0].map((p) => ({
+              x: p.x * canvas.width,
+              y: p.y * canvas.height,
+            }));
+          }
+        } catch {
+          // abaikan
+        }
+      }
+
+      if (runFace && faceLandmarkerRef.current) {
+        try {
+          const res = faceLandmarkerRef.current.detectForVideo(video, now);
+          if (res.faceLandmarks && res.faceLandmarks.length > 0) {
+            const fm = res.faceLandmarks[0];
+            const toPx = (p: { x: number; y: number }): HandPoint => ({
+              x: p.x * canvas.width,
+              y: p.y * canvas.height,
+            });
+            const lip13 = toPx(fm[13]);
+            const lip14 = toPx(fm[14]);
+            const corner61 = toPx(fm[61]);
+            const corner291 = toPx(fm[291]);
+            const mouthCenter = {
+              x: (lip13.x + lip14.x) / 2,
+              y: (lip13.y + lip14.y) / 2,
+            };
+            frameDataRef.current.face = {
+              mouthCenter,
+              lip13,
+              lip14,
+              corner61,
+              corner291,
+              mouthWidth: dist(corner61, corner291),
+            };
+          } else {
+            frameDataRef.current.face = null;
+          }
+        } catch {
+          frameDataRef.current.face = null;
+        }
+      } else if (!useFace) {
+        frameDataRef.current.face = null;
+      }
+
+      if (handLm) {
+        frameDataRef.current.hand = handLm;
+
+        const palm = dist(handLm[0], handLm[9]);
+        const ratio = palm > 0 ? dist(handLm[8], handLm[12]) / palm : 0;
+        frameDataRef.current.ratio = ratio;
+
+        const indexStraight = dist(handLm[0], handLm[8]) > dist(handLm[0], handLm[6]);
+        const middleStraight = dist(handLm[0], handLm[12]) > dist(handLm[0], handLm[10]);
+
+        let ringPinkyOk = true;
+        if (requireRingPinky) {
+          ringPinkyOk =
+            dist(handLm[0], handLm[16]) < dist(handLm[0], handLm[14]) &&
+            dist(handLm[0], handLm[20]) < dist(handLm[0], handLm[18]);
+        }
+
+        if (pinchActiveRef.current) {
+          if (ratio > threshold + 0.1) {
+            pinchActiveRef.current = false;
+            pinchFramesRef.current = 0;
+          }
+        } else {
+          if (ratio < threshold && indexStraight && middleStraight && ringPinkyOk) {
+            pinchFramesRef.current++;
+            if (pinchFramesRef.current >= 3) {
+              pinchActiveRef.current = true;
+            }
+          } else {
+            pinchFramesRef.current = 0;
+          }
+        }
+        frameDataRef.current.pinch = pinchActiveRef.current;
+
+        if (pinchActiveRef.current) {
+          const anchor = cigaretteAnchor(handLm);
+          const dir = cigaretteDirection(handLm, flipDirection);
+          const length = 1.1 * palm;
+          const filterTip = {
+            x: anchor.x - dir.x * 0.3 * length,
+            y: anchor.y - dir.y * 0.3 * length,
+          };
+          const mouth = frameDataRef.current.face?.mouthCenter;
+          if (mouth) {
+            frameDataRef.current.mouthDist = dist(filterTip, mouth) / palm;
+          } else {
+            frameDataRef.current.mouthDist = null;
+          }
+          frameDataRef.current.filterTipDist = dist(filterTip, anchor) / palm;
+        } else {
+          frameDataRef.current.filterTipDist = null;
+          frameDataRef.current.mouthDist = null;
+        }
+
+        const anchor = cigaretteAnchor(handLm);
+        const dir = cigaretteDirection(handLm, flipDirection);
+        const angle = Math.atan2(dir.y, dir.x);
+
+        if (smoothedPosRef.current) {
+          smoothedPosRef.current = {
+            x: smoothedPosRef.current.x + (anchor.x - smoothedPosRef.current.x) * 0.5,
+            y: smoothedPosRef.current.y + (anchor.y - smoothedPosRef.current.y) * 0.5,
+          };
+        } else {
+          smoothedPosRef.current = anchor;
+        }
+
+        if (smoothedAngleRef.current !== null) {
+          let diff = angle - smoothedAngleRef.current;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          smoothedAngleRef.current += diff * 0.5;
+        } else {
+          smoothedAngleRef.current = angle;
+        }
+      } else {
+        frameDataRef.current.hand = null;
+        frameDataRef.current.ratio = null;
+        frameDataRef.current.pinch = false;
+        frameDataRef.current.filterTipDist = null;
+        frameDataRef.current.mouthDist = null;
+        pinchActiveRef.current = false;
+        pinchFramesRef.current = 0;
+        smoothedPosRef.current = null;
+        smoothedAngleRef.current = null;
+      }
+    }
+
+    onDraw(ctx, {
+      hand: frameDataRef.current.hand,
+      face: frameDataRef.current.face,
+      pinch: frameDataRef.current.pinch,
+      threshold,
+      requireRingPinky,
+      flipDirection,
+    });
+
+    if (onFrame) {
+      const hand = frameDataRef.current.hand;
+      const palm = hand ? dist(hand[0], hand[9]) : null;
+      onFrame({
+        hand,
+        face: frameDataRef.current.face,
+        pinch: frameDataRef.current.pinch,
+        palm,
+        now,
+      });
+    }
+
+    updateDebug();
+    rafRef.current = requestAnimationFrame(loop);
+  }, [canvasRef, videoRef, onDraw, onFrame, updateDebug, threshold, requireRingPinky, flipDirection]);
+
+  const startCamera = useCallback(async () => {
+    setState((s) => ({ ...s, error: null }));
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+      streamRef.current = stream;
+      const video = videoRef.current;
+      if (!video) throw new Error('Elemen video tidak ditemukan');
+      video.srcObject = stream;
+      await video.play();
+
+      await loadModels();
+
+      runningRef.current = true;
+      lastVideoTimeRef.current = -1;
+      pinchActiveRef.current = false;
+      pinchFramesRef.current = 0;
+      smoothedPosRef.current = null;
+      smoothedAngleRef.current = null;
+      fpsCounterRef.current = { frames: 0, last: performance.now() };
+      lastDebugUpdateRef.current = 0;
+
+      rafRef.current = requestAnimationFrame(loop);
+    } catch (err) {
+      const e = err as Error;
+      let msg = 'Gagal memulai kamera.';
+      if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
+        msg = 'Izin kamera ditolak. Mohon izinkan akses kamera di browser.';
+      } else if (e.name === 'NotFoundError') {
+        msg = 'Kamera tidak ditemukan.';
+      } else if (e.message && e.message.includes('model')) {
+        msg = 'Model MediaPipe gagal dimuat. Periksa koneksi internet.';
+      } else if (e.message) {
+        msg = `Error: ${e.message}`;
+      }
+      setState((s) => ({ ...s, error: msg }));
+      stopCamera();
+    }
+  }, [videoRef, loadModels, loop, stopCamera]);
+
+  useEffect(() => {
+    return () => {
+      stopCamera();
+      handLandmarkerRef.current?.close();
+      faceLandmarkerRef.current?.close();
+      handLandmarkerRef.current = null;
+      faceLandmarkerRef.current = null;
+    };
+  }, [stopCamera]);
+
+  return {
+    state,
+    startCamera,
+    stopCamera,
+  };
+}
+```
+
+---
+
+### `src/drawCigarette.ts` (diubah — hanya menambah parameter visual bara & sembunyi rokok; posisi/ukuran rokok tidak berubah)
+
+```ts
+import type { DrawState, HandLandmarks, HandPoint } from './useTracking';
+import {
+  cigaretteAnchor,
+  cigaretteDirection,
+} from './useTracking';
+
+const HAND_CONNECTIONS: [number, number][] = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
+
+function dist(a: HandPoint, b: HandPoint): number {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+export interface DrawCigaretteState extends DrawState {
+  showCigarette: boolean;
+  emberGlow: number;
+  emberPulse: number;
+}
+
+export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawCigaretteState) {
+  const { hand, face, pinch, flipDirection, showCigarette, emberGlow, emberPulse } = state;
+
+  if (face && face.mouthCenter) {
+    ctx.beginPath();
+    ctx.arc(face.mouthCenter.x, face.mouthCenter.y, 6, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff00ff';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  if (!hand) return;
+
+  for (let i = 0; i < hand.length; i++) {
+    const p = hand[i];
+    ctx.beginPath();
+    if (i === 8) {
+      ctx.fillStyle = '#00ff00';
+    } else if (i === 12) {
+      ctx.fillStyle = '#ff0000';
+    } else {
+      ctx.fillStyle = '#00aaff';
+    }
+    ctx.arc(p.x, p.y, i === 8 || i === 12 ? 6 : 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+  ctx.lineWidth = 2;
+  for (const [a, b] of HAND_CONNECTIONS) {
+    ctx.beginPath();
+    ctx.moveTo(hand[a].x, hand[a].y);
+    ctx.lineTo(hand[b].x, hand[b].y);
+    ctx.stroke();
+  }
+
+  if (pinch && showCigarette) {
+    const anchor = cigaretteAnchor(hand);
+    const dir = cigaretteDirection(hand, flipDirection);
+    const palm = dist(hand[0], hand[9]);
+    const length = 1.1 * palm;
+    const thickness = 0.12 * palm;
+
+    const filterTip = {
+      x: anchor.x - dir.x * 0.3 * length,
+      y: anchor.y - dir.y * 0.3 * length,
+    };
+
+    const angle = Math.atan2(dir.y, dir.x);
+
+    ctx.save();
+    ctx.translate(filterTip.x, filterTip.y);
+    ctx.rotate(angle);
+
+    ctx.fillStyle = '#f0f0f0';
+    ctx.fillRect(0, -thickness / 2, length, thickness);
+
+    const filterLen = 0.3 * length;
+    ctx.fillStyle = '#8b5a2b';
+    ctx.fillRect(0, -thickness / 2, filterLen, thickness);
+
+    const emberLen = 0.08 * length;
+    // bara: makin terang & berdenyut saat ISAP
+    const glow = Math.max(0, Math.min(1, emberGlow));
+    const pulse = 0.5 + 0.5 * emberPulse;
+    const r = Math.round(255);
+    const g = Math.round(102 + (1 - glow) * 30 + glow * pulse * 60);
+    const b = Math.round(0 + (1 - glow) * 30);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(length - emberLen, -thickness / 2, emberLen, thickness);
+
+    ctx.restore();
+  }
+}
+```
+
+---
+
+### `src/App.tsx` (diubah — default wajah ON, integrasi siklus asap, tampilan fase, bar, hitungan, tombol Tes Asap, debug)
+
+```tsx
+import { useRef, useState, useCallback, useEffect } from 'react';
+import { useTracking, type DrawState, type FrameData } from './useTracking';
+import { drawFrame } from './drawCigarette';
+import { usePuffCycle } from './usePuffCycle';
+import {
+  spawnMouthSmoke,
+  spawnEmberSmoke,
+  updateSmoke,
+  drawSmoke,
+  type SmokeParticle,
+} from './smoke';
+
+export default function App() {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Wajah default ON sesuai spesifikasi baru
+  const [faceEnabled, setFaceEnabled] = useState(true);
+  const [threshold, setThreshold] = useState(0.35);
+  const [requireRingPinky, setRequireRingPinky] = useState(false);
+  const [flipDirection, setFlipDirection] = useState(false);
+  const [cameraOn, setCameraOn] = useState(false);
+
+  const particlesRef = useRef<SmokeParticle[]>([]);
+  const lastFrameTimeRef = useRef<number>(performance.now());
+  const lastMouthSpawnRef = useRef<number>(0);
+  const lastEmberSpawnRef = useRef<number>(0);
+  const lastPubRef = useRef<{
+    showCigarette: boolean;
+    emberGlow: number;
+    emberPulse: number;
+  }>({ showCigarette: true, emberGlow: 0, emberPulse: 0 });
+
+  const { pub, update, reset } = usePuffCycle();
+
+  const onFrame = useCallback(
+    (data: FrameData) => {
+      const now = data.now;
+      const dt = Math.min(0.1, (now - lastFrameTimeRef.current) / 1000);
+      lastFrameTimeRef.current = now;
+
+      const face = data.face;
+      const action = update(
+        {
+          pinch: data.pinch,
+          hand: data.hand,
+          mouthCenter: face?.mouthCenter ?? null,
+          lip13: face?.lip13 ?? null,
+          lip14: face?.lip14 ?? null,
+          corner61: face?.corner61 ?? null,
+          corner291: face?.corner291 ?? null,
+          palm: data.palm,
+        },
+        now
+      );
+
+      lastPubRef.current = {
+        showCigarette: action.showCigarette,
+        emberGlow: action.emberGlow,
+        emberPulse: action.emberPulse,
+      };
+
+      // spawn asap mulut
+      if (action.mouthSmoke && face?.mouthCenter) {
+        if (now - lastMouthSpawnRef.current > 40) {
+          lastMouthSpawnRef.current = now;
+          spawnMouthSmoke(
+            particlesRef.current,
+            face.mouthCenter.x,
+            face.mouthCenter.y,
+            face.mouthWidth ?? 40
+          );
+        }
+      }
+
+      // spawn asap ember saat SIAP + jepit aktif
+      if (pub.phase === 'SIAP' && action.showCigarette && data.hand && data.pinch) {
+        if (now - lastEmberSpawnRef.current > 90) {
+          lastEmberSpawnRef.current = now;
+          const hand = data.hand;
+          const anchor = {
+            x: (hand[7].x + hand[11].x) / 2,
+            y: (hand[7].y + hand[11].y) / 2,
+          };
+          const palm = data.palm ?? 40;
+          const dir = (() => {
+            // arah rokok: tegak lurus arah jari; kita hitung sederhana
+            const a = { x: (hand[5].x + hand[9].x) / 2, y: (hand[5].y + hand[9].y) / 2 };
+            const b = { x: (hand[8].x + hand[12].x) / 2, y: (hand[8].y + hand[12].y) / 2 };
+            let dx = b.x - a.x;
+            let dy = b.y - a.y;
+            const len = Math.hypot(dx, dy) || 1;
+            dx /= len;
+            dy /= len;
+            let nx = -dy;
+            let ny = dx;
+            if (flipDirection) {
+              nx = -nx;
+              ny = -ny;
+            }
+            return { x: nx, y: ny };
+          })();
+          const length = 1.1 * palm;
+          const emberTip = {
+            x: anchor.x + dir.x * 0.7 * length,
+            y: anchor.y + dir.y * 0.7 * length,
+          };
+          spawnEmberSmoke(particlesRef.current, emberTip.x, emberTip.y);
+        }
+      }
+
+      updateSmoke(particlesRef.current, dt);
+    },
+    [update, pub.phase, flipDirection]
+  );
+
+  const onDraw = useCallback((ctx: CanvasRenderingContext2D, state: DrawState) => {
+    const pubState = lastPubRef.current;
+    drawFrame(ctx, {
+      ...state,
+      showCigarette: pubState.showCigarette,
+      emberGlow: pubState.emberGlow,
+      emberPulse: pubState.emberPulse,
+    });
+    drawSmoke(ctx, particlesRef.current);
+  }, []);
+
+  const { state, startCamera, stopCamera } = useTracking({
+    videoRef,
+    canvasRef,
+    faceEnabled,
+    threshold,
+    requireRingPinky,
+    flipDirection,
+    onDraw,
+    onFrame,
+  });
+
+  const handleStart = useCallback(async () => {
+    setCameraOn(true);
+    reset();
+    await startCamera();
+  }, [startCamera, reset]);
+
+  const handleStop = useCallback(() => {
+    setCameraOn(false);
+    stopCamera();
+  }, [stopCamera]);
+
+  // Tombol "Ulangi" saat SELESAI
+  const handleRepeat = useCallback(() => {
+    reset();
+    particlesRef.current = [];
+  }, [reset]);
+
+  // Tombol "Tes Asap": semburan 2.5 detik dari mulut
+  const handleTestSmoke = useCallback(() => {
+    const start = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      const elapsed = (now - start) / 1000;
+      if (elapsed > 2.5) return;
+      const face = state.face;
+      if (face?.mouthCenter) {
+        spawnMouthSmoke(
+          particlesRef.current,
+          face.mouthCenter.x,
+          face.mouthCenter.y,
+          face.mouthWidth ?? 40
+        );
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, [state.face]);
+
+  // update smoke saat tidak ada frame (misal kamera berhenti)
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - lastFrameTimeRef.current) / 1000);
+      lastFrameTimeRef.current = now;
+      updateSmoke(particlesRef.current, dt);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  const phaseLabel =
+    pub.phase === 'SIAP'
+      ? 'SIAP'
+      : pub.phase === 'ISAP'
+      ? 'ISAP'
+      : pub.phase === 'EMBUS'
+      ? 'EMBUS'
+      : 'SELESAI';
+
+  return (
+    <div className="app">
+      <h1>Uji Kamera AR</h1>
+
+      <div className="controls">
+        {!cameraOn ? (
+          <button onClick={handleStart}>Mulai Kamera</button>
+        ) : (
+          <button onClick={handleStop}>Hentikan Kamera</button>
+        )}
+
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={faceEnabled}
+            onChange={(e) => setFaceEnabled(e.target.checked)}
+          />
+          Wajah ON/OFF
+        </label>
+
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={requireRingPinky}
+            onChange={(e) => setRequireRingPinky(e.target.checked)}
+          />
+          Wajib jari manis &amp; kelingking menekuk
+        </label>
+
+        <button onClick={() => setFlipDirection((v) => !v)}>
+          Balik arah
+        </button>
+
+        <button onClick={handleTestSmoke}>Tes Asap</button>
+
+        <label className="slider">
+          Ambang: {threshold.toFixed(2)}
+          <input
+            type="range"
+            min={0.15}
+            max={0.70}
+            step={0.01}
+            value={threshold}
+            onChange={(e) => setThreshold(parseFloat(e.target.value))}
+          />
+        </label>
+      </div>
+
+      <div className="stage">
+        <div className="mirror-wrap">
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="video"
+          />
+          <canvas ref={canvasRef} className="canvas" />
+        </div>
+      </div>
+
+      {/* Panel fase & bar di luar mirror agar teks tidak terbalik */}
+      <div className="puff-panel">
+        <div className="puff-hint">{pub.hint}</div>
+        <div className="puff-bar">
+          <div
+            className="puff-bar-fill"
+            style={{ width: `${Math.round(pub.bar * 100)}%` }}
+          />
+        </div>
+        <div className="puff-count">
+          {pub.count}/6
+        </div>
+        {pub.sessionDone && (
+          <button className="repeat-btn" onClick={handleRepeat}>
+            Ulangi
+          </button>
+        )}
+      </div>
+
+      <div className="debug">
+        <div>FPS: {state.fps}</div>
+        <div>Tangan terdeteksi: {state.handDetected ? 'Ya' : 'Tidak'}</div>
+        <div>Wajah terdeteksi: {state.faceDetected ? 'Ya' : 'Tidak'}</div>
+        <div>Rasio: {state.ratio !== null ? state.ratio.toFixed(3) : '-'}</div>
+        <div>
+          Status JEPIT:{' '}
+          <span className={state.pinch ? 'pinch-on' : 'pinch-off'}>
+            {state.pinch ? 'AKTIF' : 'TIDAK'}
+          </span>
+        </div>
+        <div>
+          Jarak ujung filter ke mulut / telapak:{' '}
+          {state.mouthDist !== null ? state.mouthDist.toFixed(2) : '-'}
+        </div>
+        <div>Fase: {phaseLabel}</div>
+        <div>d: {pub.d !== null ? pub.d.toFixed(2) : '-'}</div>
+        <div>buka: {pub.buka !== null ? pub.buka.toFixed(3) : '-'}</div>
+        {state.error && <div className="error">{state.error}</div>}
+      </div>
+    </div>
+  );
+}
+```
+
+---
+
+### `src/style.css` (diubah — tambah gaya panel fase, bar, hitungan, tombol)
+
+```css
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #111;
+  color: #eee;
+}
+
+.app {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0 0 12px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.controls button {
+  background: #2a6df4;
+  color: #fff;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.controls button:hover {
+  background: #1e56c9;
+}
+
+.toggle,
+.slider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: #ccc;
+}
+
+.slider {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.slider input[type='range'] {
+  width: 140px;
+}
+
+.stage {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.mirror-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 640px;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  border-radius: 8px;
+  overflow: hidden;
+  transform: scaleX(-1);
+}
+
+.video,
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.video {
+  display: block;
+}
+
+.canvas {
+  pointer-events: none;
+}
+
+/* Panel fase & bar di luar mirror */
+.puff-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  background: #1a1a1a;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.puff-hint {
+  font-size: 1.5rem;
+  font-weight: 700;
+  text-align: center;
+  color: #fff;
+}
+
+.puff-bar {
+  width: 100%;
+  max-width: 360px;
+  height: 14px;
+  background: #333;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.puff-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff9900, #ffcc00);
+  transition: width 0.05s linear;
+}
+
+.puff-count {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #ffcc00;
+}
+
+.repeat-btn {
+  background: #2a6df4;
+  color: #fff;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.repeat-btn:hover {
+  background: #1e56c9;
+}
+
+.debug {
+  background: #1a1a1a;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 0.85rem;
+  line-height: 1.7;
+  font-family: ui-monospace, monospace;
+}
+
+.pinch-on {
+  color: #4ade80;
+  font-weight: bold;
+}
+
+.pinch-off {
+  color: #f87171;
+}
+
+.error {
+  margin-top: 8px;
+  color: #fca5a5;
+  background: #3a1111;
+  padding: 8px;
+  border-radius: 6px;
+}
+```
+
+---
+

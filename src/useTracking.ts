@@ -21,6 +21,11 @@ export type HandLandmarks = HandPoint[];
 
 export interface FaceInfo {
   mouthCenter: HandPoint | null;
+  lip13: HandPoint | null;
+  lip14: HandPoint | null;
+  corner61: HandPoint | null;
+  corner291: HandPoint | null;
+  mouthWidth: number | null;
 }
 
 export interface CigarettePose {
@@ -64,6 +69,7 @@ export interface UseTrackingOptions {
   showHandPoints: boolean;
   fingerOcclude: boolean;
   onDraw: (ctx: CanvasRenderingContext2D, state: DrawState) => void;
+  onFrame?: (data: FrameData) => void;
 }
 
 export interface DrawState {
@@ -79,6 +85,15 @@ export interface DrawState {
   requireRingPinky: boolean;
   showHandPoints: boolean;
   fingerOcclude: boolean;
+}
+
+export interface FrameData {
+  hand: HandLandmarks | null;
+  face: FaceInfo | null;
+  pinch: boolean;
+  palm: number | null;
+  cigarette: CigarettePose | null;
+  now: number;
 }
 
 function dist(a: HandPoint, b: HandPoint): number {
@@ -198,6 +213,7 @@ export function useTracking(opts: UseTrackingOptions) {
     showHandPoints,
     fingerOcclude,
     onDraw,
+    onFrame,
   } = opts;
 
   const [state, setState] = useState<TrackingState>({
@@ -258,8 +274,9 @@ export function useTracking(opts: UseTrackingOptions) {
   const requireRingPinkyRef = useRef(requireRingPinky);
   const showHandPointsRef = useRef(showHandPoints);
   const fingerOccludeRef = useRef(fingerOcclude);
+  const onFrameRef = useRef(onFrame);
 
-  const lastMouthRef = useRef<{ pos: HandPoint; time: number } | null>(null);
+  const lastMouthRef = useRef<{ face: FaceInfo; time: number } | null>(null);
   const handSamplesRef = useRef<number[]>([]);
   const faceSamplesRef = useRef<number[]>([]);
   const handAvgMsRef = useRef<number | null>(null);
@@ -361,6 +378,10 @@ export function useTracking(opts: UseTrackingOptions) {
   useEffect(() => {
     fingerOccludeRef.current = fingerOcclude;
   }, [fingerOcclude]);
+
+  useEffect(() => {
+    onFrameRef.current = onFrame;
+  }, [onFrame]);
 
   const stopCamera = useCallback(() => {
     runningRef.current = false;
@@ -518,15 +539,26 @@ export function useTracking(opts: UseTrackingOptions) {
 
         const detectedMouth = msg.mouthCenter;
         if (detectedMouth) {
-          lastMouthRef.current = { pos: detectedMouth, time: now };
-          frameDataRef.current.face = { mouthCenter: detectedMouth };
+          const detectedFace: FaceInfo = {
+            mouthCenter: detectedMouth,
+            lip13: msg.lip13,
+            lip14: msg.lip14,
+            corner61: msg.corner61,
+            corner291: msg.corner291,
+            mouthWidth:
+              msg.corner61 && msg.corner291
+                ? dist(msg.corner61, msg.corner291)
+                : null,
+          };
+          lastMouthRef.current = { face: detectedFace, time: now };
+          frameDataRef.current.face = detectedFace;
           frameDataRef.current.faceLive = true;
           frameDataRef.current.mouthSource = 'langsung';
         } else if (
           lastMouthRef.current &&
           now - lastMouthRef.current.time <= MOUTH_CACHE_MS
         ) {
-          frameDataRef.current.face = { mouthCenter: lastMouthRef.current.pos };
+          frameDataRef.current.face = lastMouthRef.current.face;
           frameDataRef.current.faceLive = false;
           frameDataRef.current.mouthSource = 'tersimpan';
         } else {
@@ -924,6 +956,19 @@ export function useTracking(opts: UseTrackingOptions) {
       showHandPoints: showHandPointsRef.current,
       fingerOcclude: fingerOccludeRef.current,
     });
+
+    if (onFrameRef.current) {
+      const hand = curMode === 'NORMAL' ? frameDataRef.current.hand : null;
+      const palm = curMode === 'NORMAL' ? smoothedPRef.current : null;
+      onFrameRef.current({
+        hand,
+        face: frameDataRef.current.face,
+        pinch: curMode === 'NORMAL' ? frameDataRef.current.pinch : false,
+        palm,
+        cigarette: smoothedCigRef.current,
+        now,
+      });
+    }
 
     updateDebug();
     rafRef.current = requestAnimationFrame(loop);

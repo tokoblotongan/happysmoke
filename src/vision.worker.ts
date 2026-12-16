@@ -40,6 +40,10 @@ export type WorkerResponse =
   | {
       type: 'faceResult';
       mouthCenter: WorkerPoint | null;
+      lip13: WorkerPoint | null;
+      lip14: WorkerPoint | null;
+      corner61: WorkerPoint | null;
+      corner291: WorkerPoint | null;
       detectMs: number;
       error: string | null;
     };
@@ -172,6 +176,10 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
 
     if (task === 'face') {
       let mouthCenter: WorkerPoint | null = null;
+      let lip13: WorkerPoint | null = null;
+      let lip14: WorkerPoint | null = null;
+      let corner61: WorkerPoint | null = null;
+      let corner291: WorkerPoint | null = null;
       let detectMs = 0;
       let error: string | null = null;
       try {
@@ -184,11 +192,17 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
 
         if (res.faceLandmarks && res.faceLandmarks.length > 0) {
           const fm = res.faceLandmarks[0];
-          const lip13 = fm[13];
-          const lip14 = fm[14];
+          const toPx = (p: { x: number; y: number }): WorkerPoint => ({
+            x: p.x * width,
+            y: p.y * height,
+          });
+          lip13 = toPx(fm[13]);
+          lip14 = toPx(fm[14]);
+          corner61 = toPx(fm[61]);
+          corner291 = toPx(fm[291]);
           mouthCenter = {
-            x: ((lip13.x + lip14.x) / 2) * width,
-            y: ((lip13.y + lip14.y) / 2) * height,
+            x: (lip13.x + lip14.x) / 2,
+            y: (lip13.y + lip14.y) / 2,
           };
         }
       } catch (err) {
@@ -201,6 +215,10 @@ workerSelf.onmessage = (event: MessageEvent<WorkerRequest>) => {
       workerSelf.postMessage({
         type: 'faceResult',
         mouthCenter,
+        lip13,
+        lip14,
+        corner61,
+        corner291,
         detectMs,
         error,
       });

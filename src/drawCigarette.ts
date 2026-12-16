@@ -36,7 +36,9 @@ function drawCylinderCigarette(
   y: number,
   angle: number,
   length: number,
-  thickness: number
+  thickness: number,
+  emberGlow = 0,
+  emberPulse = 0
 ) {
   const halfT = thickness / 2;
   const filterEnd = 0.3 * length;
@@ -77,11 +79,21 @@ function drawCylinderCigarette(
   ctx.fillStyle = ashGrad;
   ctx.fillRect(bodyEnd, -halfT, ashEnd - bodyEnd, thickness);
 
-  // Bara oranye menyala di ujung
+  // Bara oranye menyala di ujung, makin terang & berdenyut saat ISAP
+  const glow = Math.max(0, Math.min(1, emberGlow));
+  const pulse = 0.5 + 0.5 * emberPulse;
+  const boost = glow * (0.45 + 0.55 * pulse);
+  const topG = Math.round(179 + boost * 65);
+  const topB = Math.round(56 + boost * 90);
+  const midG = Math.round(85 + boost * 80);
+  const midB = Math.round(0 + boost * 35);
+  const botR = Math.round(168 + boost * 75);
+  const botG = Math.round(34 + boost * 55);
+
   const emberGrad = ctx.createLinearGradient(0, -halfT, 0, halfT);
-  emberGrad.addColorStop(0, '#ffb338');
-  emberGrad.addColorStop(0.5, '#ff5500');
-  emberGrad.addColorStop(1, '#a82200');
+  emberGrad.addColorStop(0, `rgb(255,${topG},${topB})`);
+  emberGrad.addColorStop(0.5, `rgb(255,${midG},${midB})`);
+  emberGrad.addColorStop(1, `rgb(${botR},${botG},0)`);
   ctx.fillStyle = emberGrad;
   ctx.fillRect(ashEnd, -halfT, length - ashEnd, thickness);
 
@@ -142,7 +154,13 @@ function drawFingerOcclusion(
   ctx.drawImage(scratch, 0, 0);
 }
 
-export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
+export interface DrawCigaretteState extends DrawState {
+  showCigarette: boolean;
+  emberGlow: number;
+  emberPulse: number;
+}
+
+export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawCigaretteState) {
   const {
     hand,
     face,
@@ -154,9 +172,12 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
     hideCigarette,
     showHandPoints,
     fingerOcclude,
+    showCigarette,
+    emberGlow,
+    emberPulse,
   } = state;
 
-  const showingCig = !hideCigarette && pinch && cigarette;
+  const showingCig = !hideCigarette && showCigarette && pinch && cigarette;
 
   // 1. Jika jauh dari mulut: gambar rokok utuh terlebih dahulu lalu penutup jari
   if (showingCig && cigarette && !nearMouth) {
@@ -166,7 +187,9 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
       cigarette.filterTip.y,
       cigarette.angle,
       cigarette.length,
-      cigarette.thickness
+      cigarette.thickness,
+      emberGlow,
+      emberPulse
     );
 
     if (fingerOcclude && hand && video && palm && palm > 0) {
@@ -219,7 +242,9 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
       cigarette.filterTip.y,
       cigarette.angle,
       cigarette.length,
-      cigarette.thickness
+      cigarette.thickness,
+      emberGlow,
+      emberPulse
     );
   }
 }

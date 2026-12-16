@@ -103,6 +103,62 @@ h1 {
   pointer-events: none;
 }
 
+/* Panel fase & bar di luar mirror */
+.puff-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  background: #1a1a1a;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.puff-hint {
+  font-size: 1.5rem;
+  font-weight: 700;
+  text-align: center;
+  color: #fff;
+}
+
+.puff-bar {
+  width: 100%;
+  max-width: 360px;
+  height: 14px;
+  background: #333;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.puff-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ff9900, #ffcc00);
+  transition: width 0.05s linear;
+}
+
+.puff-count {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #ffcc00;
+}
+
+.repeat-btn {
+  background: #2a6df4;
+  color: #fff;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.repeat-btn:hover {
+  background: #1e56c9;
+}
+
 .debug {
   background: #1a1a1a;
   border: 1px solid #333;
