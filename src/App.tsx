@@ -1,7 +1,6 @@
 import { useRef, useState, useCallback } from 'react';
 import {
   useTracking,
-  type DelegateType,
   type DrawState,
   type TrackingMode,
 } from './useTracking';
@@ -11,7 +10,6 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const [delegate, setDelegate] = useState<DelegateType>('GPU');
   const [mode, setMode] = useState<TrackingMode>('NORMAL');
   const [faceEnabled, setFaceEnabled] = useState(false);
   const [threshold, setThreshold] = useState(0.40);
@@ -27,7 +25,6 @@ export default function App() {
   const { state, startCamera, stopCamera } = useTracking({
     videoRef,
     canvasRef,
-    delegate,
     mode,
     faceEnabled,
     threshold,
@@ -59,22 +56,6 @@ export default function App() {
         ) : (
           <button onClick={handleStop}>Hentikan Kamera</button>
         )}
-
-        <button
-          className={delegate === 'GPU' ? 'active' : ''}
-          disabled={state.loadingModels}
-          onClick={() => setDelegate('GPU')}
-        >
-          GPU
-        </button>
-
-        <button
-          className={delegate === 'CPU' ? 'active' : ''}
-          disabled={state.loadingModels}
-          onClick={() => setDelegate('CPU')}
-        >
-          CPU
-        </button>
 
         <button onClick={() => setMode((m) => (m === 'NORMAL' ? 'EMBUS' : 'NORMAL'))}>
           Mode: {mode}
@@ -139,13 +120,11 @@ export default function App() {
 
       <div className="debug">
         {state.loadingModels && <div className="loading">memuat model...</div>}
-        <div>FPS: {state.fps}</div>
+        <div>FPS layar: {state.fps}</div>
+        <div>Deteksi per detik: {state.detectFps.toFixed(1)}</div>
         <div>Alasan JEPIT tidak aktif: {state.pinchReason ?? '-'}</div>
         <div>Mode aktif: {mode}</div>
-        <div>
-          Delegate aktif: Tangan {state.handDelegate ?? '-'} | Wajah{' '}
-          {state.faceDelegate ?? '-'}
-        </div>
+        <div>Delegate aktif: {state.delegate ?? '-'}</div>
         <div>
           Ukuran video asli:{' '}
           {state.videoWidth && state.videoHeight
@@ -183,6 +162,9 @@ export default function App() {
               mulut: {state.mouthSource ?? '-'}
             </div>
           </>
+        )}
+        {state.workerError && (
+          <div className="error">Error worker: {state.workerError}</div>
         )}
         {state.error && <div className="error">{state.error}</div>}
       </div>

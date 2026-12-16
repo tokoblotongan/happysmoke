@@ -1,24 +1,11 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import {
-  HandLandmarker,
-  FaceLandmarker,
-  FilesetResolver,
-} from '@mediapipe/tasks-vision';
-
-const WASM_VERSION = '0.10.14';
-const WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${WASM_VERSION}/wasm`;
-
-const HAND_MODEL =
-  'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
-const FACE_MODEL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+import type { WorkerResponse } from './vision.worker';
 
 const FACE_INTERVAL_MS = 1500;
 const MOUTH_CACHE_MS = 4000;
 const TIMING_WINDOW = 30;
 const CIG_SMOOTH_RATE = 18;
 
-export type DelegateType = 'GPU' | 'CPU';
 export type TrackingMode = 'NORMAL' | 'EMBUS';
 export type MouthSource = 'langsung' | 'tersimpan';
 
@@ -42,6 +29,7 @@ export interface TrackingState {
   hand: HandLandmarks | null;
   face: FaceInfo | null;
   fps: number;
+  detectFps: number;
   handDetected: boolean;
   faceDetected: boolean;
   ratio: number | null;
@@ -51,20 +39,19 @@ export interface TrackingState {
   mouthDist: number | null;
   anchorMouthDist: number | null;
   mouthSource: MouthSource | null;
-  handDelegate: DelegateType | null;
-  faceDelegate: DelegateType | null;
+  delegate: 'GPU' | null;
   loadingModels: boolean;
   videoWidth: number | null;
   videoHeight: number | null;
   handDetectMs: number | null;
   faceDetectMs: number | null;
   error: string | null;
+  workerError: string | null;
 }
 
 export interface UseTrackingOptions {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
-  delegate: DelegateType;
   mode: TrackingMode;
   faceEnabled: boolean;
   threshold: number;
@@ -147,7 +134,6 @@ export function useTracking(opts: UseTrackingOptions) {
   const {
     videoRef,
     canvasRef,
-    delegate,
     mode,
     faceEnabled,
     threshold,
@@ -161,6 +147,7 @@ export function useTracking(opts: UseTrackingOptions) {
     hand: null,
     face: null,
     fps: 0,
+    detectFps: 0,
     handDetected: false,
     faceDetected: false,
     ratio: null,
@@ -170,23 +157,22 @@ export function useTracking(opts: UseTrackingOptions) {
     mouthDist: null,
     anchorMouthDist: null,
     mouthSource: null,
-    handDelegate: null,
-    faceDelegate: null,
+    delegate: null,
     loadingModels: false,
     videoWidth: null,
     videoHeight: null,
     handDetectMs: null,
     faceDetectMs: null,
     error: null,
+    workerError: null,
   });
 
-  const handLandmarkerRef = useRef<HandLandmarker | null>(null);
-  const faceLandmarkerRef = useRef<FaceLandmarker | null>(null);
-  const handDelegateRef = useRef<DelegateType | null>(null);
-  const faceDelegateRef = useRef<DelegateType | null>(null);
-  const loadedDelegateRef = useRef<DelegateType | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const workerReadyRef = useRef(false);
+  const workerBusyRef = useRef(false);
   const loadingModelsRef = useRef(false);
-  const modelLoadIdRef = useRef(0);
+  const workerErrorRef = useRef<string | null>(null);
+  const initPromiseRef = useRef<Promise<void> | null>(null);
 
   const rafRef = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -201,9 +187,8 @@ export function useTracking(opts: UseTrackingOptions) {
   const smoothedCigRef = useRef<CigarettePose | null>(null);
 
   const lastDebugUpdateRef = useRef(0);
-  const fpsCounterRef = useRef({ frames: 0, last: performance.now() });
+  const fpsCounterRef = useRef({ frames: 0, detections: 0, last: performance.now() });
 
-  const delegateRef = useRef(delegate);
   const modeRef = useRef(mode);
   const faceToggleRef = useRef(faceEnabled);
   const thresholdRef = useRef(threshold);
@@ -313,6 +298,7 @@ export function useTracking(opts: UseTrackingOptions) {
 
   const stopCamera = useCallback(() => {
     runningRef.current = false;
+    workerBusyRef.current = false;
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -337,314 +323,29 @@ export function useTracking(opts: UseTrackingOptions) {
     frameDataRef.current.videoHeight = null;
   }, [videoRef, resetHandState, resetMouthState]);
 
-  const createLandmarkers = useCallback(async (targetDelegate: DelegateType) => {
-    const loadId = ++modelLoadIdRef.current;
-    loadingModelsRef.current = true;
-    setState((s) => ({
-      ...s,
-      loadingModels: true,
-      handDetectMs: null,
-      faceDetectMs: null,
-      error: null,
-    }));
+  const handleWorkerDetection = useCallback(
+    (msg: WorkerResponse) => {
+      const now = performance.now();
 
-    handLandmarkerRef.current?.close();
-    faceLandmarkerRef.current?.close();
-    handLandmarkerRef.current = null;
-    faceLandmarkerRef.current = null;
-    handDelegateRef.current = null;
-    faceDelegateRef.current = null;
-    loadedDelegateRef.current = null;
-
-    handSamplesRef.current = [];
-    faceSamplesRef.current = [];
-    handAvgMsRef.current = null;
-    faceAvgMsRef.current = null;
-
-    try {
-      const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
-      if (loadId !== modelLoadIdRef.current) return;
-
-      let hand: HandLandmarker;
-      let handUsed: DelegateType = targetDelegate;
-      try {
-        hand = await HandLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: HAND_MODEL, delegate: targetDelegate },
-          runningMode: 'VIDEO',
-          numHands: 1,
-        });
-      } catch {
-        if (targetDelegate === 'CPU') throw new Error('Gagal memuat model tangan');
-        handUsed = 'CPU';
-        hand = await HandLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: HAND_MODEL, delegate: 'CPU' },
-          runningMode: 'VIDEO',
-          numHands: 1,
-        });
-      }
-
-      if (loadId !== modelLoadIdRef.current) {
-        hand.close();
-        return;
-      }
-      handLandmarkerRef.current = hand;
-      handDelegateRef.current = handUsed;
-
-      let face: FaceLandmarker;
-      let faceUsed: DelegateType = targetDelegate;
-      try {
-        face = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: FACE_MODEL, delegate: targetDelegate },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-        });
-      } catch {
-        if (targetDelegate === 'CPU') throw new Error('Gagal memuat model wajah');
-        faceUsed = 'CPU';
-        face = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'CPU' },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-        });
-      }
-
-      if (loadId !== modelLoadIdRef.current) {
-        face.close();
-        return;
-      }
-      faceLandmarkerRef.current = face;
-      faceDelegateRef.current = faceUsed;
-      loadedDelegateRef.current = targetDelegate;
-      loadingModelsRef.current = false;
-
-      setState((s) => ({
-        ...s,
-        loadingModels: false,
-        handDelegate: handUsed,
-        faceDelegate: faceUsed,
-      }));
-    } catch (err) {
-      if (loadId !== modelLoadIdRef.current) return;
-      loadingModelsRef.current = false;
-      setState((s) => ({ ...s, loadingModels: false }));
-      throw err;
-    }
-  }, []);
-
-  useEffect(() => {
-    delegateRef.current = delegate;
-    const hasLoadedOrLoading =
-      handLandmarkerRef.current !== null ||
-      faceLandmarkerRef.current !== null ||
-      loadingModelsRef.current;
-
-    if (hasLoadedOrLoading && loadedDelegateRef.current !== delegate) {
-      createLandmarkers(delegate).catch((err) => {
-        const e = err as Error;
-        setState((s) => ({
-          ...s,
-          error: e.message || 'Model MediaPipe gagal dimuat.',
-        }));
-      });
-    }
-  }, [delegate, createLandmarkers]);
-
-  const updateDebug = useCallback(() => {
-    const now = performance.now();
-    if (now - lastDebugUpdateRef.current < 200) return;
-    lastDebugUpdateRef.current = now;
-
-    const counter = fpsCounterRef.current;
-    const elapsed = now - counter.last;
-    let fps = 0;
-    if (elapsed > 0) {
-      fps = (counter.frames * 1000) / elapsed;
-    }
-    counter.frames = 0;
-    counter.last = now;
-
-    const fd = frameDataRef.current;
-    const curMode = modeRef.current;
-    const faceActive = curMode === 'EMBUS' || faceToggleRef.current;
-
-    setState((s) => ({
-      ...s,
-      hand: fd.hand,
-      face: fd.face,
-      fps: Math.round(fps),
-      handDetected: !!fd.hand,
-      faceDetected: fd.faceLive,
-      ratio: fd.ratio,
-      pinch: fd.pinch,
-      pinchReason: fd.pinchReason,
-      filterTipDist: fd.filterTipDist,
-      mouthDist: fd.mouthDist,
-      anchorMouthDist: fd.anchorMouthDist,
-      mouthSource: fd.mouthSource,
-      handDelegate: handDelegateRef.current,
-      faceDelegate: faceDelegateRef.current,
-      loadingModels: loadingModelsRef.current,
-      videoWidth: fd.videoWidth,
-      videoHeight: fd.videoHeight,
-      handDetectMs: curMode === 'NORMAL' ? handAvgMsRef.current : null,
-      faceDetectMs: faceActive ? faceAvgMsRef.current : null,
-    }));
-  }, []);
-
-  const loop = useCallback(() => {
-    if (!runningRef.current) return;
-
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas) {
-      rafRef.current = requestAnimationFrame(loop);
-      return;
-    }
-
-    if (video.readyState < 2) {
-      rafRef.current = requestAnimationFrame(loop);
-      return;
-    }
-
-    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-    }
-
-    frameDataRef.current.videoWidth = video.videoWidth || null;
-    frameDataRef.current.videoHeight = video.videoHeight || null;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      rafRef.current = requestAnimationFrame(loop);
-      return;
-    }
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    fpsCounterRef.current.frames++;
-
-    const now = performance.now();
-    const dtSec =
-      lastLoopTimeRef.current !== null
-        ? Math.min(0.1, Math.max(0, (now - lastLoopTimeRef.current) / 1000))
-        : 0;
-    lastLoopTimeRef.current = now;
-
-    const videoTime = video.currentTime;
-    const curMode = modeRef.current;
-    const useFace = curMode === 'EMBUS' || faceToggleRef.current;
-    const curThreshold = thresholdRef.current;
-    const curRequireRingPinky = requireRingPinkyRef.current;
-    const curFlipDirection = flipDirectionRef.current;
-
-    // Cek masa berlaku posisi mulut tersimpan (4000 ms)
-    if (useFace && lastMouthRef.current) {
-      if (now - lastMouthRef.current.time > MOUTH_CACHE_MS) {
-        resetMouthState();
-      }
-    }
-
-    // Jalankan deteksi maksimal SATU model per frame, hanya jika video.currentTime berubah
-    if (!loadingModelsRef.current && videoTime !== lastVideoTimeRef.current) {
-      lastVideoTimeRef.current = videoTime;
-
-      let runHand = false;
-      let runFace = false;
-
-      if (curMode === 'EMBUS') {
-        runFace = true;
-      } else {
-        if (
-          faceToggleRef.current &&
-          faceLandmarkerRef.current &&
-          now - lastFaceRunTimeRef.current >= FACE_INTERVAL_MS
-        ) {
-          runFace = true;
-          lastFaceRunTimeRef.current = now;
-        } else {
-          runHand = true;
+      if (msg.type === 'handResult') {
+        workerBusyRef.current = false;
+        fpsCounterRef.current.detections++;
+        if (msg.detectMs > 0) {
+          handAvgMsRef.current = pushSample(handSamplesRef.current, msg.detectMs);
         }
-      }
-
-      if (runFace && faceLandmarkerRef.current) {
-        let detectedMouth: HandPoint | null = null;
-        try {
-          const t0 = performance.now();
-          const res = faceLandmarkerRef.current.detectForVideo(video, now);
-          const dt = performance.now() - t0;
-          faceAvgMsRef.current = pushSample(faceSamplesRef.current, dt);
-
-          if (res.faceLandmarks && res.faceLandmarks.length > 0) {
-            const fm = res.faceLandmarks[0];
-            const lip13 = fm[13];
-            const lip14 = fm[14];
-            detectedMouth = {
-              x: ((lip13.x + lip14.x) / 2) * canvas.width,
-              y: ((lip13.y + lip14.y) / 2) * canvas.height,
-            };
-          }
-        } catch {
-          detectedMouth = null;
+        if (msg.error) {
+          workerErrorRef.current = msg.error;
         }
 
-        if (detectedMouth) {
-          lastMouthRef.current = { pos: detectedMouth, time: now };
-          frameDataRef.current.face = { mouthCenter: detectedMouth };
-          frameDataRef.current.faceLive = true;
-          frameDataRef.current.mouthSource = 'langsung';
-        } else if (
-          lastMouthRef.current &&
-          now - lastMouthRef.current.time <= MOUTH_CACHE_MS
-        ) {
-          frameDataRef.current.face = { mouthCenter: lastMouthRef.current.pos };
-          frameDataRef.current.faceLive = false;
-          frameDataRef.current.mouthSource = 'tersimpan';
-        } else {
-          resetMouthState();
+        if (!runningRef.current || modeRef.current !== 'NORMAL') {
+          return;
         }
 
-        if (curMode === 'NORMAL' && frameDataRef.current.hand) {
-          const handLm = frameDataRef.current.hand;
-          const palm = dist(handLm[0], handLm[9]);
-          const anchor = cigaretteAnchor(handLm);
-          const dir = cigaretteDirection(handLm, curFlipDirection);
-          const mouth = frameDataRef.current.face?.mouthCenter;
-
-          if (mouth && palm > 0) {
-            frameDataRef.current.anchorMouthDist = dist(anchor, mouth) / palm;
-          } else {
-            frameDataRef.current.anchorMouthDist = null;
-          }
-
-          if (frameDataRef.current.pinch && mouth && palm > 0) {
-            const length = 1.1 * palm;
-            const filterTip = {
-              x: anchor.x - dir.x * 0.3 * length,
-              y: anchor.y - dir.y * 0.3 * length,
-            };
-            frameDataRef.current.mouthDist = dist(filterTip, mouth) / palm;
-          } else {
-            frameDataRef.current.mouthDist = null;
-          }
-        }
-      } else if (runHand && handLandmarkerRef.current) {
-        let handLm: HandLandmarks | null = null;
-        try {
-          const t0 = performance.now();
-          const res = handLandmarkerRef.current.detectForVideo(video, now);
-          const dt = performance.now() - t0;
-          handAvgMsRef.current = pushSample(handSamplesRef.current, dt);
-
-          if (res.landmarks && res.landmarks.length > 0) {
-            handLm = res.landmarks[0].map((p) => ({
-              x: p.x * canvas.width,
-              y: p.y * canvas.height,
-            }));
-          }
-        } catch {
-          // abaikan error frame
-        }
+        const handLm = msg.landmarks;
+        const curThreshold = thresholdRef.current;
+        const curRequireRingPinky = requireRingPinkyRef.current;
+        const curFlipDirection = flipDirectionRef.current;
+        const useFace = faceToggleRef.current;
 
         if (handLm) {
           frameDataRef.current.hand = handLm;
@@ -707,9 +408,6 @@ export function useTracking(opts: UseTrackingOptions) {
           // === JARAK UJUNG FILTER KE MULUT / TELAPAK ===
           if (pinchActiveRef.current) {
             const length = 1.1 * palm;
-            // ujung filter berada di 30% panjang dari jangkar ke arah filter (berlawanan arah bara)
-            // Kita definisikan: jangkar di 30% dari ujung filter.
-            // ujung filter = anchor - dir * (0.3 * length)
             const filterTip = {
               x: anchor.x - dir.x * 0.3 * length,
               y: anchor.y - dir.y * 0.3 * length,
@@ -733,7 +431,297 @@ export function useTracking(opts: UseTrackingOptions) {
         } else {
           resetHandState();
         }
+        return;
       }
+
+      if (msg.type === 'faceResult') {
+        workerBusyRef.current = false;
+        fpsCounterRef.current.detections++;
+        if (msg.detectMs > 0) {
+          faceAvgMsRef.current = pushSample(faceSamplesRef.current, msg.detectMs);
+        }
+        if (msg.error) {
+          workerErrorRef.current = msg.error;
+        }
+
+        if (!runningRef.current) return;
+        const curMode = modeRef.current;
+        const useFace = curMode === 'EMBUS' || faceToggleRef.current;
+        if (!useFace) return;
+
+        const detectedMouth = msg.mouthCenter;
+        if (detectedMouth) {
+          lastMouthRef.current = { pos: detectedMouth, time: now };
+          frameDataRef.current.face = { mouthCenter: detectedMouth };
+          frameDataRef.current.faceLive = true;
+          frameDataRef.current.mouthSource = 'langsung';
+        } else if (
+          lastMouthRef.current &&
+          now - lastMouthRef.current.time <= MOUTH_CACHE_MS
+        ) {
+          frameDataRef.current.face = { mouthCenter: lastMouthRef.current.pos };
+          frameDataRef.current.faceLive = false;
+          frameDataRef.current.mouthSource = 'tersimpan';
+        } else {
+          resetMouthState();
+        }
+
+        if (curMode === 'NORMAL' && frameDataRef.current.hand) {
+          const handLm = frameDataRef.current.hand;
+          const palm = dist(handLm[0], handLm[9]);
+          const anchor = cigaretteAnchor(handLm);
+          const dir = cigaretteDirection(handLm, flipDirectionRef.current);
+          const mouth = frameDataRef.current.face?.mouthCenter;
+
+          if (mouth && palm > 0) {
+            frameDataRef.current.anchorMouthDist = dist(anchor, mouth) / palm;
+          } else {
+            frameDataRef.current.anchorMouthDist = null;
+          }
+
+          if (frameDataRef.current.pinch && mouth && palm > 0) {
+            const length = 1.1 * palm;
+            const filterTip = {
+              x: anchor.x - dir.x * 0.3 * length,
+              y: anchor.y - dir.y * 0.3 * length,
+            };
+            frameDataRef.current.mouthDist = dist(filterTip, mouth) / palm;
+          } else {
+            frameDataRef.current.mouthDist = null;
+          }
+        }
+      }
+    },
+    [resetHandState, resetMouthState]
+  );
+
+  const ensureWorkerReady = useCallback(async () => {
+    if (workerRef.current && workerReadyRef.current) return;
+    if (initPromiseRef.current) return initPromiseRef.current;
+
+    loadingModelsRef.current = true;
+    workerErrorRef.current = null;
+    setState((s) => ({ ...s, loadingModels: true, workerError: null }));
+
+    const p = new Promise<void>((resolve, reject) => {
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+
+      const worker = new Worker(new URL('./vision.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      workerRef.current = worker;
+
+      let settled = false;
+
+      worker.onerror = (ev) => {
+        const msg = ev.message || 'Kesalahan pada Web Worker.';
+        workerErrorRef.current = msg;
+        workerBusyRef.current = false;
+        loadingModelsRef.current = false;
+        setState((s) => ({
+          ...s,
+          loadingModels: false,
+          workerError: msg,
+        }));
+        if (!settled) {
+          settled = true;
+          initPromiseRef.current = null;
+          workerReadyRef.current = false;
+          reject(new Error(msg));
+        }
+      };
+
+      worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+        const msg = event.data;
+        if (msg.type === 'ready') {
+          workerReadyRef.current = true;
+          loadingModelsRef.current = false;
+          setState((s) => ({
+            ...s,
+            loadingModels: false,
+            delegate: 'GPU',
+            workerError: null,
+          }));
+          if (!settled) {
+            settled = true;
+            initPromiseRef.current = null;
+            resolve();
+          }
+          return;
+        }
+
+        if (msg.type === 'error') {
+          workerErrorRef.current = msg.message;
+          loadingModelsRef.current = false;
+          workerReadyRef.current = false;
+          setState((s) => ({
+            ...s,
+            loadingModels: false,
+            workerError: msg.message,
+          }));
+          if (!settled) {
+            settled = true;
+            initPromiseRef.current = null;
+            reject(new Error(msg.message));
+          }
+          return;
+        }
+
+        handleWorkerDetection(msg);
+      };
+
+      worker.postMessage({ type: 'init' });
+    });
+
+    initPromiseRef.current = p;
+    return p;
+  }, [handleWorkerDetection]);
+
+  const updateDebug = useCallback(() => {
+    const now = performance.now();
+    if (now - lastDebugUpdateRef.current < 200) return;
+    lastDebugUpdateRef.current = now;
+
+    const counter = fpsCounterRef.current;
+    const elapsed = now - counter.last;
+    let fps = 0;
+    let detectFps = 0;
+    if (elapsed > 0) {
+      fps = (counter.frames * 1000) / elapsed;
+      detectFps = (counter.detections * 1000) / elapsed;
+    }
+    counter.frames = 0;
+    counter.detections = 0;
+    counter.last = now;
+
+    const fd = frameDataRef.current;
+    const curMode = modeRef.current;
+    const faceActive = curMode === 'EMBUS' || faceToggleRef.current;
+
+    setState((s) => ({
+      ...s,
+      hand: fd.hand,
+      face: fd.face,
+      fps: Math.round(fps),
+      detectFps,
+      handDetected: !!fd.hand,
+      faceDetected: fd.faceLive,
+      ratio: fd.ratio,
+      pinch: fd.pinch,
+      pinchReason: fd.pinchReason,
+      filterTipDist: fd.filterTipDist,
+      mouthDist: fd.mouthDist,
+      anchorMouthDist: fd.anchorMouthDist,
+      mouthSource: fd.mouthSource,
+      delegate: workerReadyRef.current ? 'GPU' : null,
+      loadingModels: loadingModelsRef.current,
+      videoWidth: fd.videoWidth,
+      videoHeight: fd.videoHeight,
+      handDetectMs: curMode === 'NORMAL' ? handAvgMsRef.current : null,
+      faceDetectMs: faceActive ? faceAvgMsRef.current : null,
+      workerError: workerErrorRef.current,
+    }));
+  }, []);
+
+  const loop = useCallback(() => {
+    if (!runningRef.current) return;
+
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas) {
+      rafRef.current = requestAnimationFrame(loop);
+      return;
+    }
+
+    if (video.readyState < 2) {
+      rafRef.current = requestAnimationFrame(loop);
+      return;
+    }
+
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+
+    frameDataRef.current.videoWidth = video.videoWidth || null;
+    frameDataRef.current.videoHeight = video.videoHeight || null;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      rafRef.current = requestAnimationFrame(loop);
+      return;
+    }
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    fpsCounterRef.current.frames++;
+
+    const now = performance.now();
+    const dtSec =
+      lastLoopTimeRef.current !== null
+        ? Math.min(0.1, Math.max(0, (now - lastLoopTimeRef.current) / 1000))
+        : 0;
+    lastLoopTimeRef.current = now;
+
+    const videoTime = video.currentTime;
+    const curMode = modeRef.current;
+    const useFace = curMode === 'EMBUS' || faceToggleRef.current;
+    const curThreshold = thresholdRef.current;
+    const curRequireRingPinky = requireRingPinkyRef.current;
+    const curFlipDirection = flipDirectionRef.current;
+
+    // Cek masa berlaku posisi mulut tersimpan (4000 ms)
+    if (useFace && lastMouthRef.current) {
+      if (now - lastMouthRef.current.time > MOUTH_CACHE_MS) {
+        resetMouthState();
+      }
+    }
+
+    // Kirim frame ke worker hanya jika tidak sedang memproses dan video.currentTime berubah
+    if (
+      workerReadyRef.current &&
+      workerRef.current &&
+      !loadingModelsRef.current &&
+      !workerBusyRef.current &&
+      videoTime !== lastVideoTimeRef.current
+    ) {
+      lastVideoTimeRef.current = videoTime;
+
+      let task: 'hand' | 'face' = 'hand';
+      if (curMode === 'EMBUS') {
+        task = 'face';
+      } else if (
+        faceToggleRef.current &&
+        now - lastFaceRunTimeRef.current >= FACE_INTERVAL_MS
+      ) {
+        task = 'face';
+        lastFaceRunTimeRef.current = now;
+      }
+
+      workerBusyRef.current = true;
+      createImageBitmap(video)
+        .then((bitmap) => {
+          if (!runningRef.current || !workerRef.current || !workerReadyRef.current) {
+            bitmap.close();
+            workerBusyRef.current = false;
+            return;
+          }
+          workerRef.current.postMessage(
+            {
+              type: 'detect',
+              task,
+              bitmap,
+              timestamp: performance.now(),
+            },
+            [bitmap]
+          );
+        })
+        .catch(() => {
+          workerBusyRef.current = false;
+        });
     }
 
     // Perbarui target sudut jika arah rokok dibalik dan tangan masih ada
@@ -783,7 +771,7 @@ export function useTracking(opts: UseTrackingOptions) {
       smoothedCigRef.current = null;
     }
 
-    // === GAMBAR OVERLAY DI SETIAP FRAME ===
+    // === GAMBAR OVERLAY DI SETIAP REQUESTANIMATIONFRAME ===
     onDraw(ctx, {
       hand: curMode === 'NORMAL' ? frameDataRef.current.hand : null,
       face: frameDataRef.current.face,
@@ -798,10 +786,11 @@ export function useTracking(opts: UseTrackingOptions) {
 
     updateDebug();
     rafRef.current = requestAnimationFrame(loop);
-  }, [canvasRef, videoRef, onDraw, updateDebug, resetHandState, resetMouthState]);
+  }, [canvasRef, videoRef, onDraw, updateDebug, resetMouthState]);
 
   const startCamera = useCallback(async () => {
-    setState((s) => ({ ...s, error: null }));
+    setState((s) => ({ ...s, error: null, workerError: null }));
+    workerErrorRef.current = null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -818,15 +807,10 @@ export function useTracking(opts: UseTrackingOptions) {
       video.srcObject = stream;
       await video.play();
 
-      if (
-        !handLandmarkerRef.current ||
-        !faceLandmarkerRef.current ||
-        loadedDelegateRef.current !== delegateRef.current
-      ) {
-        await createLandmarkers(delegateRef.current);
-      }
+      await ensureWorkerReady();
 
       runningRef.current = true;
+      workerBusyRef.current = false;
       lastVideoTimeRef.current = -1;
       lastLoopTimeRef.current = null;
       lastFaceRunTimeRef.current = 0;
@@ -839,7 +823,7 @@ export function useTracking(opts: UseTrackingOptions) {
       faceSamplesRef.current = [];
       handAvgMsRef.current = null;
       faceAvgMsRef.current = null;
-      fpsCounterRef.current = { frames: 0, last: performance.now() };
+      fpsCounterRef.current = { frames: 0, detections: 0, last: performance.now() };
       lastDebugUpdateRef.current = 0;
 
       rafRef.current = requestAnimationFrame(loop);
@@ -858,15 +842,17 @@ export function useTracking(opts: UseTrackingOptions) {
       setState((s) => ({ ...s, error: msg, loadingModels: false }));
       stopCamera();
     }
-  }, [videoRef, createLandmarkers, loop, stopCamera]);
+  }, [videoRef, ensureWorkerReady, loop, stopCamera]);
 
   useEffect(() => {
     return () => {
       stopCamera();
-      handLandmarkerRef.current?.close();
-      faceLandmarkerRef.current?.close();
-      handLandmarkerRef.current = null;
-      faceLandmarkerRef.current = null;
+      if (workerRef.current) {
+        workerRef.current.postMessage({ type: 'dispose' });
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+      workerReadyRef.current = false;
     };
   }, [stopCamera]);
 
