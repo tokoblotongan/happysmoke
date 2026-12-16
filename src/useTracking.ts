@@ -5,7 +5,9 @@ const FACE_INTERVAL_MS = 1500;
 const MOUTH_CACHE_MS = 4000;
 const TIMING_WINDOW = 30;
 const CIG_SMOOTH_RATE = 18;
+const NEAR_MOUTH_TRANSITION_MS = 200;
 const DEG55 = (55 * Math.PI) / 180;
+const DEG15 = (15 * Math.PI) / 180;
 
 export type TrackingMode = 'NORMAL' | 'EMBUS';
 export type MouthSource = 'langsung' | 'tersimpan';
@@ -70,6 +72,7 @@ export interface DrawState {
   video: HTMLVideoElement | null;
   palm: number | null;
   pinch: boolean;
+  nearMouth: boolean;
   cigarette: CigarettePose | null;
   hideCigarette: boolean;
   threshold: number;
@@ -128,100 +131,59 @@ export function fingerDirection(lm: HandLandmarks): HandPoint {
   return { x: dx / len, y: dy / len };
 }
 
-interface ComputedCigarette {
-  pose: CigarettePose;
-  v: HandPoint;
-  updateLastV: boolean;
-}
-
 function computeCigaretteTarget(
   lm: HandLandmarks,
   P: number,
   mouth: HandPoint | null,
-  lastValidV: HandPoint | null
-): ComputedCigarette {
+  nearMouth: boolean
+): CigarettePose {
   const L = 1.0 * P;
   const thickness = 0.095 * P;
   const J = cigaretteAnchor(lm);
-  const u = fingerDirection(lm);
 
+  if (nearMouth && mouth) {
+    const s = J.x >= mouth.x ? 1 : -1;
+    const emberDx = s * Math.cos(DEG15);
+    const emberDy = Math.sin(DEG15);
+    return {
+      filterTip: { x: mouth.x, y: mouth.y },
+      angle: Math.atan2(emberDy, emberDx),
+      length: 0.8 * L,
+      thickness,
+    };
+  }
+
+  const u = fingerDirection(lm);
   const cPlus = rotateVec(u, DEG55);
   const cMinus = rotateVec(u, -DEG55);
-  const upwardCand = cPlus.y < cMinus.y ? cPlus : cMinus;
 
-  if (!mouth) {
-    const v = upwardCand;
-    const filterTip = {
-      x: J.x + v.x * 0.22 * L,
-      y: J.y + v.y * 0.22 * L,
-    };
-    return {
-      pose: {
-        filterTip,
-        angle: Math.atan2(-v.y, -v.x),
-        length: L,
-        thickness,
-      },
-      v,
-      updateLastV: true,
-    };
-  }
-
-  const dxJM = mouth.x - J.x;
-  const dyJM = mouth.y - J.y;
-  const distMJ = Math.hypot(dxJM, dyJM);
-
-  if (distMJ < 0.25 * P) {
-    const v = lastValidV ?? upwardCand;
-    const visL = 0.6 * L;
-    const filterTip = {
-      x: J.x + v.x * 0.22 * visL,
-      y: J.y + v.y * 0.22 * visL,
-    };
-    return {
-      pose: {
-        filterTip,
-        angle: Math.atan2(-v.y, -v.x),
-        length: visL,
-        thickness,
-      },
-      v,
-      updateLastV: false,
-    };
-  }
-
-  const dirJM: HandPoint = { x: dxJM / distMJ, y: dyJM / distMJ };
-  const dotPlus = cPlus.x * dirJM.x + cPlus.y * dirJM.y;
-  const dotMinus = cMinus.x * dirJM.x + cMinus.y * dirJM.y;
-  const vCand = dotPlus >= dotMinus ? cPlus : cMinus;
-
-  const d = P > 0 ? distMJ / P : 1.2;
-  const w = Math.max(0, Math.min(1, (1.2 - d) / (1.2 - 0.5)));
-
-  const bx = vCand.x * (1 - w) + dirJM.x * w;
-  const by = vCand.y * (1 - w) + dirJM.y * w;
-  const bLen = Math.hypot(bx, by);
-  const v: HandPoint = bLen > 1e-6 ? { x: bx / bLen, y: by / bLen } : dirJM;
-
-  let filterTip: HandPoint;
-  if (w > 0.8 && distMJ >= 0.1 * L && distMJ <= 0.45 * L) {
-    filterTip = { x: mouth.x, y: mouth.y };
+  let v: HandPoint;
+  if (mouth) {
+    const dxJM = mouth.x - J.x;
+    const dyJM = mouth.y - J.y;
+    const distMJ = Math.hypot(dxJM, dyJM);
+    if (distMJ > 0) {
+      const dirJM: HandPoint = { x: dxJM / distMJ, y: dyJM / distMJ };
+      const dotPlus = cPlus.x * dirJM.x + cPlus.y * dirJM.y;
+      const dotMinus = cMinus.x * dirJM.x + cMinus.y * dirJM.y;
+      v = dotPlus >= dotMinus ? cPlus : cMinus;
+    } else {
+      v = cPlus.y < cMinus.y ? cPlus : cMinus;
+    }
   } else {
-    filterTip = {
-      x: J.x + v.x * 0.22 * L,
-      y: J.y + v.y * 0.22 * L,
-    };
+    v = cPlus.y < cMinus.y ? cPlus : cMinus;
   }
+
+  const filterTip = {
+    x: J.x + v.x * 0.22 * L,
+    y: J.y + v.y * 0.22 * L,
+  };
 
   return {
-    pose: {
-      filterTip,
-      angle: Math.atan2(-v.y, -v.x),
-      length: L,
-      thickness,
-    },
-    v,
-    updateLastV: true,
+    filterTip,
+    angle: Math.atan2(-v.y, -v.x),
+    length: L,
+    thickness,
   };
 }
 
@@ -280,7 +242,11 @@ export function useTracking(opts: UseTrackingOptions) {
   const pinchActiveRef = useRef(false);
   const targetPRef = useRef<number | null>(null);
   const smoothedPRef = useRef<number | null>(null);
-  const lastValidVRef = useRef<HandPoint | null>(null);
+  const nearMouthRef = useRef(false);
+  const transitionRef = useRef<{
+    startTime: number;
+    fromPose: CigarettePose;
+  } | null>(null);
   const smoothedCigRef = useRef<CigarettePose | null>(null);
 
   const lastDebugUpdateRef = useRef(0);
@@ -339,7 +305,8 @@ export function useTracking(opts: UseTrackingOptions) {
     pinchFramesRef.current = 0;
     targetPRef.current = null;
     smoothedPRef.current = null;
-    lastValidVRef.current = null;
+    nearMouthRef.current = false;
+    transitionRef.current = null;
     smoothedCigRef.current = null;
   }, []);
 
@@ -510,20 +477,20 @@ export function useTracking(opts: UseTrackingOptions) {
 
           // === JARAK UJUNG FILTER KE MULUT / TELAPAK ===
           if (pinchActiveRef.current) {
-            const computed = computeCigaretteTarget(
+            const targetPose = computeCigaretteTarget(
               handLm,
               P,
               mouth,
-              lastValidVRef.current
+              nearMouthRef.current
             );
             if (mouth && palm > 0) {
               frameDataRef.current.mouthDist =
-                dist(computed.pose.filterTip, mouth) / palm;
+                dist(targetPose.filterTip, mouth) / palm;
             } else {
               frameDataRef.current.mouthDist = null;
             }
             frameDataRef.current.filterTipDist =
-              palm > 0 ? dist(computed.pose.filterTip, anchor) / palm : null;
+              palm > 0 ? dist(targetPose.filterTip, anchor) / palm : null;
           } else {
             frameDataRef.current.filterTipDist = null;
             frameDataRef.current.mouthDist = null;
@@ -580,14 +547,14 @@ export function useTracking(opts: UseTrackingOptions) {
           }
 
           if (frameDataRef.current.pinch && mouth && palm > 0) {
-            const computed = computeCigaretteTarget(
+            const targetPose = computeCigaretteTarget(
               handLm,
               P,
               mouth,
-              lastValidVRef.current
+              nearMouthRef.current
             );
             frameDataRef.current.mouthDist =
-              dist(computed.pose.filterTip, mouth) / palm;
+              dist(targetPose.filterTip, mouth) / palm;
           } else {
             frameDataRef.current.mouthDist = null;
           }
@@ -848,16 +815,28 @@ export function useTracking(opts: UseTrackingOptions) {
       const mouth = faceToggleRef.current
         ? frameDataRef.current.face?.mouthCenter ?? null
         : null;
-      const computed = computeCigaretteTarget(
+      const prevNear = nearMouthRef.current;
+
+      let nextNear = prevNear;
+      if (!mouth || P <= 0) {
+        nextNear = false;
+      } else {
+        const J = cigaretteAnchor(frameDataRef.current.hand);
+        const d = dist(mouth, J) / P;
+        if (!prevNear && d < 0.8) {
+          nextNear = true;
+        } else if (prevNear && d > 1.0) {
+          nextNear = false;
+        }
+      }
+      nearMouthRef.current = nextNear;
+
+      const target = computeCigaretteTarget(
         frameDataRef.current.hand,
         P,
         mouth,
-        lastValidVRef.current
+        nextNear
       );
-      if (computed.updateLastV) {
-        lastValidVRef.current = computed.v;
-      }
-      const target = computed.pose;
 
       if (!smoothedCigRef.current) {
         smoothedCigRef.current = {
@@ -866,24 +845,67 @@ export function useTracking(opts: UseTrackingOptions) {
           length: target.length,
           thickness: target.thickness,
         };
-      } else if (alpha > 0) {
-        const cur = smoothedCigRef.current;
+        transitionRef.current = null;
+      } else {
+        if (nextNear !== prevNear) {
+          transitionRef.current = {
+            startTime: now,
+            fromPose: {
+              filterTip: { ...smoothedCigRef.current.filterTip },
+              angle: smoothedCigRef.current.angle,
+              length: smoothedCigRef.current.length,
+              thickness: smoothedCigRef.current.thickness,
+            },
+          };
+        }
 
-        let angleDiff = target.angle - cur.angle;
-        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
-        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+        if (transitionRef.current) {
+          const rawT =
+            (now - transitionRef.current.startTime) / NEAR_MOUTH_TRANSITION_MS;
+          if (rawT < 1) {
+            const t = Math.max(0, rawT);
+            const ease = t * t * (3 - 2 * t);
+            const from = transitionRef.current.fromPose;
 
-        smoothedCigRef.current = {
-          filterTip: {
-            x: cur.filterTip.x + (target.filterTip.x - cur.filterTip.x) * alpha,
-            y: cur.filterTip.y + (target.filterTip.y - cur.filterTip.y) * alpha,
-          },
-          angle: cur.angle + angleDiff * alpha,
-          length: cur.length + (target.length - cur.length) * alpha,
-          thickness: cur.thickness + (target.thickness - cur.thickness) * alpha,
-        };
+            let angleDiff = target.angle - from.angle;
+            while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+            while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+            smoothedCigRef.current = {
+              filterTip: {
+                x: from.filterTip.x + (target.filterTip.x - from.filterTip.x) * ease,
+                y: from.filterTip.y + (target.filterTip.y - from.filterTip.y) * ease,
+              },
+              angle: from.angle + angleDiff * ease,
+              length: from.length + (target.length - from.length) * ease,
+              thickness: from.thickness + (target.thickness - from.thickness) * ease,
+            };
+          } else {
+            transitionRef.current = null;
+          }
+        }
+
+        if (!transitionRef.current && alpha > 0) {
+          const cur = smoothedCigRef.current;
+
+          let angleDiff = target.angle - cur.angle;
+          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+
+          smoothedCigRef.current = {
+            filterTip: {
+              x: cur.filterTip.x + (target.filterTip.x - cur.filterTip.x) * alpha,
+              y: cur.filterTip.y + (target.filterTip.y - cur.filterTip.y) * alpha,
+            },
+            angle: cur.angle + angleDiff * alpha,
+            length: cur.length + (target.length - cur.length) * alpha,
+            thickness: cur.thickness + (target.thickness - cur.thickness) * alpha,
+          };
+        }
       }
     } else {
+      nearMouthRef.current = false;
+      transitionRef.current = null;
       smoothedCigRef.current = null;
     }
 
@@ -894,6 +916,7 @@ export function useTracking(opts: UseTrackingOptions) {
       video,
       palm: curMode === 'NORMAL' ? smoothedPRef.current : null,
       pinch: curMode === 'NORMAL' ? frameDataRef.current.pinch : false,
+      nearMouth: nearMouthRef.current,
       cigarette: smoothedCigRef.current,
       hideCigarette: curMode === 'EMBUS',
       threshold: curThreshold,
@@ -936,7 +959,8 @@ export function useTracking(opts: UseTrackingOptions) {
       pinchFramesRef.current = 0;
       targetPRef.current = null;
       smoothedPRef.current = null;
-      lastValidVRef.current = null;
+      nearMouthRef.current = false;
+      transitionRef.current = null;
       smoothedCigRef.current = null;
       lastMouthRef.current = null;
       handSamplesRef.current = [];

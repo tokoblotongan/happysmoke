@@ -149,15 +149,17 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
     video,
     palm,
     pinch,
+    nearMouth,
     cigarette,
     hideCigarette,
     showHandPoints,
     fingerOcclude,
   } = state;
 
-  // 1. Gambar rokok utuh terlebih dahulu jika jepit aktif dan tidak disembunyikan
   const showingCig = !hideCigarette && pinch && cigarette;
-  if (showingCig && cigarette) {
+
+  // 1. Jika jauh dari mulut: gambar rokok utuh terlebih dahulu lalu penutup jari
+  if (showingCig && cigarette && !nearMouth) {
     drawCylinderCigarette(
       ctx,
       cigarette.filterTip.x,
@@ -166,14 +168,13 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
       cigarette.length,
       cigarette.thickness
     );
+
+    if (fingerOcclude && hand && video && palm && palm > 0) {
+      drawFingerOcclusion(ctx, hand, video, palm, face?.mouthCenter ?? null);
+    }
   }
 
-  // 2. Gambar ulang video pada satu jari paling depan untuk menutupi rokok
-  if (showingCig && fingerOcclude && hand && video && palm && palm > 0) {
-    drawFingerOcclusion(ctx, hand, video, palm, face?.mouthCenter ?? null);
-  }
-
-  // 3. Gambar titik tengah bibir jika wajah terdeteksi / tersimpan
+  // 2. Gambar titik tengah bibir jika wajah terdeteksi / tersimpan
   if (face && face.mouthCenter) {
     ctx.beginPath();
     ctx.arc(face.mouthCenter.x, face.mouthCenter.y, 6, 0, Math.PI * 2);
@@ -184,10 +185,8 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
     ctx.stroke();
   }
 
-  if (!hand) return;
-
-  // 4. Gambar titik dan koneksi tangan jika aktif
-  if (showHandPoints) {
+  // 3. Gambar titik dan koneksi tangan jika aktif
+  if (hand && showHandPoints) {
     for (let i = 0; i < hand.length; i++) {
       const p = hand[i];
       ctx.beginPath();
@@ -210,5 +209,17 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawState) {
       ctx.lineTo(hand[b].x, hand[b].y);
       ctx.stroke();
     }
+  }
+
+  // 4. Jika dekat mulut: gambar rokok PALING ATAS, tanpa penutup jari
+  if (showingCig && cigarette && nearMouth) {
+    drawCylinderCigarette(
+      ctx,
+      cigarette.filterTip.x,
+      cigarette.filterTip.y,
+      cigarette.angle,
+      cigarette.length,
+      cigarette.thickness
+    );
   }
 }
