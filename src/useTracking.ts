@@ -208,6 +208,7 @@ export function useTracking(opts: UseTrackingOptions) {
       frameDataRef.current.face = null;
       frameDataRef.current.faceLive = false;
       frameDataRef.current.mouthSource = null;
+      frameDataRef.current.mouthDist = null;
       frameDataRef.current.anchorMouthDist = null;
       faceTimingRef.current = { sum: 0, count: 0, avg: null };
     }
@@ -400,6 +401,8 @@ export function useTracking(opts: UseTrackingOptions) {
         lastMouthRef.current = null;
         frameDataRef.current.face = null;
         frameDataRef.current.mouthSource = null;
+        frameDataRef.current.mouthDist = null;
+        frameDataRef.current.anchorMouthDist = null;
       }
     }
 
