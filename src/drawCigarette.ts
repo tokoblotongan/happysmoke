@@ -167,7 +167,6 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawCigaretteSta
     video,
     palm,
     pinch,
-    nearMouth,
     cigarette,
     hideCigarette,
     showHandPoints,
@@ -179,8 +178,8 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawCigaretteSta
 
   const showingCig = !hideCigarette && showCigarette && pinch && cigarette;
 
-  // 1. Jika jauh dari mulut: gambar rokok utuh terlebih dahulu lalu penutup jari
-  if (showingCig && cigarette && !nearMouth) {
+  // 1. Gambar rokok terlebih dahulu (baik jauh maupun dekat dari mulut)
+  if (showingCig && cigarette) {
     drawCylinderCigarette(
       ctx,
       cigarette.filterTip.x,
@@ -192,6 +191,7 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawCigaretteSta
       emberPulse
     );
 
+    // Tetap aktifkan penutup jari saat dekat mulut agar batang tengah terselip alami di belakang jari
     if (fingerOcclude && hand && video && palm && palm > 0) {
       drawFingerOcclusion(ctx, hand, video, palm, face?.mouthCenter ?? null);
     }
@@ -232,19 +232,5 @@ export function drawFrame(ctx: CanvasRenderingContext2D, state: DrawCigaretteSta
       ctx.lineTo(hand[b].x, hand[b].y);
       ctx.stroke();
     }
-  }
-
-  // 4. Jika dekat mulut: gambar rokok PALING ATAS, tanpa penutup jari
-  if (showingCig && cigarette && nearMouth) {
-    drawCylinderCigarette(
-      ctx,
-      cigarette.filterTip.x,
-      cigarette.filterTip.y,
-      cigarette.angle,
-      cigarette.length,
-      cigarette.thickness,
-      emberGlow,
-      emberPulse
-    );
   }
 }
