@@ -7,7 +7,7 @@ const TIMING_WINDOW = 30;
 const CIG_SMOOTH_RATE = 18;
 const NEAR_MOUTH_TRANSITION_MS = 200;
 const DEG55 = (55 * Math.PI) / 180;
-const DEG15 = (15 * Math.PI) / 180;
+const DEG25 = (25 * Math.PI) / 180;
 
 export type TrackingMode = 'NORMAL' | 'EMBUS';
 export type MouthSource = 'langsung' | 'tersimpan';
@@ -158,12 +158,12 @@ function computeCigaretteTarget(
 
   if (nearMouth && mouth) {
     const s = J.x >= mouth.x ? 1 : -1;
-    const emberDx = s * Math.cos(DEG15);
-    const emberDy = Math.sin(DEG15);
+    const emberDx = s * Math.cos(DEG25);
+    const emberDy = -Math.sin(DEG25);
     return {
       filterTip: { x: mouth.x, y: mouth.y },
       angle: Math.atan2(emberDy, emberDx),
-      length: 0.8 * L,
+      length: L,
       thickness,
     };
   }
